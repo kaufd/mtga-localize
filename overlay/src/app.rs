@@ -5,6 +5,7 @@ use engine::{
     hold::{Command, Hold, Input, Ticket},
 };
 use std::{
+    collections::HashMap,
     sync::mpsc::{self, Receiver, Sender},
     time::Instant,
 };
@@ -14,12 +15,18 @@ pub struct App {
     lookups: Sender<Ticket>,
     replies: Receiver<Input>,
     revision: u64,
+    // Arena's draft order of each card, to lay a pack out as Arena shows it.
+    order: HashMap<u64, i64>,
     pub text: Option<Text>,
     // Some when MTGA_OVERLAY_METRICS=1.
     pub metrics: Option<Recorder>,
 }
 impl App {
     pub fn new(catalog: Catalog, lang: Lang) -> Self {
+        let order = catalog.order().unwrap_or_else(|err| {
+            eprintln!("{err}");
+            HashMap::new()
+        });
         let (lookups, requests) = mpsc::channel::<Ticket>();
         let (responses, replies) = mpsc::channel();
         std::thread::spawn(move || {
@@ -41,6 +48,7 @@ impl App {
             lookups,
             replies,
             revision: 0,
+            order,
             text: None,
             metrics: Recorder::from_env(),
         }
@@ -61,9 +69,26 @@ impl App {
         self.event_at(event, Instant::now());
     }
     // `at` is when the event reached the app, before it waited for the UI loop.
-    pub fn event_at(&mut self, event: Event, at: Instant) {
+    pub fn event_at(&mut self, mut event: Event, at: Instant) {
+        // A card without a known place would shift every card after it, so such a pack is dropped.
+        if let Event::Pack(pack) = &mut event {
+            if pack.iter().all(|id| self.order.contains_key(id)) {
+                pack.sort_by_key(|id| self.order[id]);
+            } else {
+                pack.clear();
+            }
+        }
         let commands = self.hold.event_at(event, at);
         self.execute(commands, Some((false, at)));
+    }
+    // Pack card under the cursor, as an index in Arena's order.
+    pub fn cell(&mut self, cell: Option<u64>) {
+        let at = Instant::now();
+        let commands = self.hold.cell(cell, at);
+        self.execute(commands, Some((false, at)));
+    }
+    pub fn pack_len(&self) -> usize {
+        self.hold.pack().len()
     }
     pub fn drain(&mut self) {
         while let Ok(reply) = self.replies.try_recv() {

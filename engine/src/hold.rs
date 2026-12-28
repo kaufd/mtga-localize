@@ -83,6 +83,20 @@ impl Hold {
         self.change(before)
     }
 
+    // The draft has no hover in the log: the overlay reports the pack index under the cursor,
+    // and only a change goes through the hover path, with its pause and focus rules.
+    pub fn cell(&mut self, cell: Option<u64>, at: Instant) -> Vec<Command> {
+        let current = self.snapshot.card.as_ref().map(|card| card.instance_id);
+        if self.game.pack().is_empty() || current == cell {
+            return vec![];
+        }
+        self.event_at(Event::Hover(cell), at)
+    }
+
+    pub fn pack(&self) -> &[u64] {
+        self.game.pack()
+    }
+
     pub fn update(&mut self, input: Input) -> Vec<Command> {
         let before = self.ticket();
         match input {

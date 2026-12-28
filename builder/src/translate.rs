@@ -255,7 +255,7 @@ pub fn apply(
         |row| row.get(0),
     )?;
     if version != SCHEMA_VERSION {
-        return Err(format!("unsupported catalog schema version: {version}").into());
+        return Err(catalog::CatalogError::UnsupportedSchema(version).into());
     }
     let mut batch_keys = HashSet::new();
     let mut duplicates: HashMap<String, Vec<String>> = HashMap::new();

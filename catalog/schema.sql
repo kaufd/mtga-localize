@@ -27,7 +27,9 @@ CREATE TABLE cards (
     original_type_line TEXT NOT NULL,
     original_rules TEXT NOT NULL,
     cost TEXT NOT NULL,
-    characteristics TEXT NOT NULL
+    characteristics TEXT NOT NULL,
+    -- Place among all Arena cards in the draft pack order.
+    draft_order INTEGER NOT NULL
 );
 
 CREATE TABLE card_editions (

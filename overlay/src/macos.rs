@@ -15,16 +15,42 @@ const RIGHT_OPTION_KEY: u16 = 61;
 const COMBINED_SESSION_STATE: i32 = 0;
 
 #[link(name = "CoreGraphics", kind = "framework")]
+#[allow(non_upper_case_globals)]
 unsafe extern "C" {
     fn CGEventCreate(source: *const c_void) -> *mut c_void;
     fn CGEventGetLocation(event: *mut c_void) -> NSPoint;
     fn CGEventSourceKeyState(state: i32, key: u16) -> u8;
+    fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> *const c_void;
+    fn CGRectMakeWithDictionaryRepresentation(dict: *const c_void, rect: *mut NSRect) -> bool;
+    static kCGWindowOwnerPID: *const c_void;
+    static kCGWindowAlpha: *const c_void;
+    static kCGWindowBounds: *const c_void;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     fn CFRelease(value: *const c_void);
+    fn CFArrayGetCount(array: *const c_void) -> isize;
+    fn CFArrayGetValueAtIndex(array: *const c_void, index: isize) -> *const c_void;
+    fn CFDictionaryGetValue(dict: *const c_void, key: *const c_void) -> *const c_void;
+    fn CFGetTypeID(value: *const c_void) -> usize;
+    fn CFNumberGetTypeID() -> usize;
+    fn CFNumberGetValue(number: *const c_void, kind: isize, value: *mut c_void) -> bool;
+    fn CFStringCreateWithBytes(
+        allocator: *const c_void,
+        bytes: *const u8,
+        length: isize,
+        encoding: u32,
+        external: bool,
+    ) -> *const c_void;
+    fn CFPreferencesAppSynchronize(app: *const c_void) -> bool;
+    fn CFPreferencesCopyAppValue(key: *const c_void, app: *const c_void) -> *const c_void;
 }
+
+const ON_SCREEN_ONLY: u32 = 1;
+const NUMBER_SINT64: isize = 4;
+const NUMBER_FLOAT64: isize = 6;
+const UTF8: u32 = 0x0800_0100;
 
 pub struct Platform;
 
@@ -112,24 +138,107 @@ fn visible_area(cursor: Point) -> Option<Rect> {
 }
 
 fn arena_focused() -> bool {
+    arena_pid().is_some()
+}
+
+// Process of Arena while it is the frontmost application.
+pub fn arena_pid() -> Option<i32> {
     unsafe {
         let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
         if workspace.is_null() {
-            return false;
+            return None;
         }
         let application: *mut AnyObject = msg_send![workspace, frontmostApplication];
         if application.is_null() {
-            return false;
+            return None;
         }
         let bundle_id: *mut AnyObject = msg_send![application, bundleIdentifier];
         if bundle_id.is_null() {
-            return false;
+            return None;
         }
         let value: *const c_char = msg_send![bundle_id, UTF8String];
-        if value.is_null() {
-            return false;
+        if value.is_null() || CStr::from_ptr(value).to_str() != Ok(ARENA_BUNDLE_ID) {
+            return None;
         }
-        CStr::from_ptr(value).to_str() == Ok(ARENA_BUNDLE_ID)
+        Some(msg_send![application, processIdentifier])
+    }
+}
+
+fn cf_number<T: Default>(value: *const c_void, kind: isize) -> Option<T> {
+    unsafe {
+        let mut out = T::default();
+        (!value.is_null()
+            && CFGetTypeID(value) == CFNumberGetTypeID()
+            && CFNumberGetValue(value, kind, (&raw mut out).cast()))
+        .then_some(out)
+    }
+}
+
+fn number<T: Default>(dict: *const c_void, key: *const c_void, kind: isize) -> Option<T> {
+    cf_number(unsafe { CFDictionaryGetValue(dict, key) }, kind)
+}
+
+// Frame of the largest visible opaque window of the process, in the cursor's coordinates: points
+// from the top-left corner of the main display. Needs no screen recording permission.
+pub fn arena_window(pid: i32) -> Option<Rect> {
+    unsafe {
+        let windows = CGWindowListCopyWindowInfo(ON_SCREEN_ONLY, 0);
+        if windows.is_null() {
+            return None;
+        }
+        let mut largest: Option<Rect> = None;
+        for index in 0..CFArrayGetCount(windows) {
+            let window = CFArrayGetValueAtIndex(windows, index);
+            let bounds = CFDictionaryGetValue(window, kCGWindowBounds);
+            let mut frame = NSRect::new(NSPoint::new(0., 0.), NSSize::new(0., 0.));
+            if number::<i64>(window, kCGWindowOwnerPID, NUMBER_SINT64) == Some(pid.into())
+                && number::<f64>(window, kCGWindowAlpha, NUMBER_FLOAT64) == Some(1.)
+                && !bounds.is_null()
+                && CGRectMakeWithDictionaryRepresentation(bounds, &mut frame)
+            {
+                let rect = Rect::new(
+                    frame.origin.x,
+                    frame.origin.y,
+                    frame.size.width,
+                    frame.size.height,
+                );
+                if largest.is_none_or(|l| l.width * l.height < rect.width * rect.height) {
+                    largest = Some(rect);
+                }
+            }
+        }
+        CFRelease(windows);
+        largest
+    }
+}
+
+fn cf_string(text: &str) -> *const c_void {
+    unsafe {
+        CFStringCreateWithBytes(
+            std::ptr::null(),
+            text.as_ptr(),
+            text.len() as isize,
+            UTF8,
+            false,
+        )
+    }
+}
+
+// Arena's draft layout for the account: 1 with the deck at the bottom, 0 with it on the right.
+pub fn column_view(account: &str) -> Option<i64> {
+    unsafe {
+        let app = cf_string(ARENA_BUNDLE_ID);
+        let key = cf_string(&format!("{account}.DeckBuilder.ColumnView"));
+        // Arena writes the preferences file seconds after a switch; synchronizing drops the cache.
+        CFPreferencesAppSynchronize(app);
+        let value = CFPreferencesCopyAppValue(key, app);
+        let layout = cf_number::<i64>(value, NUMBER_SINT64);
+        if !value.is_null() {
+            CFRelease(value);
+        }
+        CFRelease(key);
+        CFRelease(app);
+        layout
     }
 }
 

@@ -60,6 +60,7 @@ struct Row {
     primary: bool,
     digital: bool,
     rebalanced: bool,
+    draft_order: i64,
 }
 
 struct Card {
@@ -135,7 +136,9 @@ pub fn import(source: &Path, db: &Path, scryfall: Option<&Path>) -> Result<Repor
         .prepare(
             "SELECT GrpId, TitleId, FlavorTextId, TypeTextId, SubtypeTextId, ExpansionCode,
              DigitalReleaseSet, CollectorNumber, OldSchoolManaText, Power, Toughness, AbilityIds,
-             LinkedFaceGrpIds, IsToken, IsPrimaryCard, IsDigitalOnly, IsRebalanced
+             LinkedFaceGrpIds, IsToken, IsPrimaryCard, IsDigitalOnly, IsRebalanced,
+             ROW_NUMBER() OVER (ORDER BY Order_MythicToCommon, Order_LandLast, Order_ColorOrder,
+             Order_CreaturesFirst, Order_CMCWithXLast, Order_Title, GrpId)
              FROM Cards ORDER BY GrpId",
         )?
         .query_map([], |row| {
@@ -157,6 +160,7 @@ pub fn import(source: &Path, db: &Path, scryfall: Option<&Path>) -> Result<Repor
                 primary: row.get(14)?,
                 digital: row.get(15)?,
                 rebalanced: row.get(16)?,
+                draft_order: row.get(17)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -270,8 +274,8 @@ pub fn import(source: &Path, db: &Path, scryfall: Option<&Path>) -> Result<Repor
         };
         tx.execute(
             "INSERT INTO cards (grp_id, version, face, rules_revision, original_name,
-             original_type_line, original_rules, cost, characteristics)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+             original_type_line, original_rules, cost, characteristics, draft_order)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 row.grp_id,
                 version,
@@ -281,7 +285,8 @@ pub fn import(source: &Path, db: &Path, scryfall: Option<&Path>) -> Result<Repor
                 card.type_line,
                 card.rules,
                 card.cost,
-                card.characteristics
+                card.characteristics,
+                row.draft_order
             ],
         )?;
         let card_id = tx.last_insert_rowid();

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fmt;
 use std::path::Path;
 
@@ -5,7 +6,7 @@ use engine::{CardRef, Flavor, Lang, Text};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
 pub const SCHEMA: &str = include_str!("../schema.sql");
-pub const SCHEMA_VERSION: &str = "2";
+pub const SCHEMA_VERSION: &str = "3";
 const SOURCES: [&str; 4] = ["manual", "official", "community", "ai"];
 
 #[derive(Debug)]
@@ -19,7 +20,11 @@ impl fmt::Display for CatalogError {
         match self {
             Self::Database(error) => write!(f, "catalog database error: {error}"),
             Self::UnsupportedSchema(version) => {
-                write!(f, "unsupported catalog schema version: {version}")
+                write!(
+                    f,
+                    "unsupported catalog schema version {version}, expected {SCHEMA_VERSION}: \
+                     rebuild the database with builder import"
+                )
             }
         }
     }
@@ -60,6 +65,15 @@ impl Catalog {
                 other.unwrap_or("missing").to_owned(),
             )),
         }
+    }
+
+    // Place of every card in Arena's draft order.
+    pub fn order(&self) -> Result<HashMap<u64, i64>, CatalogError> {
+        let mut rows = self.conn.prepare("SELECT grp_id, draft_order FROM cards")?;
+        let order = rows
+            .query_map([], |row| Ok((row.get::<_, i64>(0)? as u64, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        Ok(order)
     }
 
     pub fn lookup(&self, card: &CardRef, lang: Lang) -> Result<Option<Text>, CatalogError> {

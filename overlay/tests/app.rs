@@ -129,6 +129,23 @@ fn empty_hover_does_not_hide_when_new_card_waits_for_next_pass() {
 }
 
 #[test]
+fn pack_follows_catalog_order_and_drops_unknown_cards() {
+    let db = DemoDb::new();
+    let mut app = App::new(Catalog::open(db.path()).unwrap(), Lang::Ru);
+
+    app.sample(true, true);
+    // The demo catalog places 98588 before 75528, whatever the log order.
+    app.event(Event::Pack(vec![75528, 98588]));
+    assert_eq!(app.pack_len(), 2);
+    app.cell(Some(0));
+    wait_text(&mut app);
+
+    app.event(Event::Pack(vec![98588, 12345]));
+    assert_eq!(app.pack_len(), 0);
+    assert_hidden(&mut app);
+}
+
+#[test]
 fn settings_roundtrip() {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)

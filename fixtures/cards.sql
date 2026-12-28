@@ -1,5 +1,5 @@
 INSERT INTO metadata (key, value) VALUES
-    ('schema_version', '2'),
+    ('schema_version', '3'),
     ('database_version', 'test-2026-12-28'),
     ('build_date', '2026-12-28');
 
@@ -13,25 +13,25 @@ INSERT INTO raw_inventory (id, source, source_version, source_date, payload, che
 
 INSERT INTO cards
     (id, grp_id, version, face, rules_revision, original_name, original_type_line,
-     original_rules, cost, characteristics)
+     original_rules, cost, characteristics, draft_order)
 VALUES
     (1, 100, 'v1', '', 'r1', 'Priority Card', 'Instant', 'Original rules.',
-     '{1}{U}', ''),
+     '{1}{U}', '', 1),
     (2, 200, 'v1', '', 'm1', 'Mixed Card', 'Creature — Wizard',
-     'Original rules with (reminder).', '{2}{U}', '2/3'),
+     'Original rules with (reminder).', '{2}{U}', '2/3', 2),
     (3, 300, 'v1', '', 'e1', 'Many Editions', 'Sorcery', 'Shared rules text.',
-     '{3}{R}', ''),
+     '{3}{R}', '', 3),
     (4, 400, 'digital-1', '', 'd1', 'Digital Card', 'Instant', 'Digital rules v1.',
-     '{U}', ''),
+     '{U}', '', 4),
     (5, 401, 'digital-2', '', 'd2', 'Digital Card', 'Instant', 'Digital rules v2.',
-     '{U}', ''),
+     '{U}', '', 5),
     (6, 500, 'v1', 'front', 'f1', 'Two Faced', 'Creature', 'Front rules.',
-     '{1}{G}', '1/1'),
+     '{1}{G}', '1/1', 6),
     (7, 501, 'v1', 'back', 'f2', 'Two Faced', 'Creature', 'Back rules.',
-     '', '2/2'),
-    (8, 700, 'v1', '', 'n1', 'Land Card', 'Land', '', '', 'T: Add {C}.'),
+     '', '2/2', 7),
+    (8, 700, 'v1', '', 'n1', 'Land Card', 'Land', '', '', 'T: Add {C}.', 8),
     (9, 800, 'v1', '', 'l1', 'Long Rules Card', 'Creature — Wizard',
-     'Original long rules.', '{4}{U}{U}', '3/4');
+     'Original long rules.', '{4}{U}{U}', '3/4', 9);
 
 INSERT INTO card_editions
     (id, card_id, edition, external_id, flavor_text, flavor_attribution, flavor_revision, provenance)

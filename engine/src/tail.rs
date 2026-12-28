@@ -59,7 +59,10 @@ impl Tail {
                 if restart {
                     match event {
                         Event::Hover(_) => continue,
-                        Event::Full(..) | Event::End | Event::Reset => out.truncate(1),
+                        // Login and account lines stay: later matches do not repeat the login.
+                        Event::Full(..) | Event::End | Event::Reset => out.retain(|event| {
+                            matches!(event, Event::Reset | Event::Login(_) | Event::Account(..))
+                        }),
                         _ => (),
                     }
                 }

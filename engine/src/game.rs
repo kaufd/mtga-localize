@@ -8,6 +8,8 @@ pub struct Game {
     active: bool,
     seat: Option<u64>,
     hover: Option<u64>,
+    // Bot draft pack in Arena's display order; the hover is then an index into it.
+    pack: Vec<u64>,
     objects: HashMap<u64, Value>,
     zones: HashMap<u64, Value>,
 }
@@ -28,6 +30,17 @@ impl Game {
             Event::Hover(id) if self.active => {
                 self.hover = id.filter(|key| self.objects.contains_key(key))
             }
+            Event::Hover(id) if !self.pack.is_empty() => {
+                self.hover = id.filter(|&index| index < self.pack.len() as u64)
+            }
+            // A new pack ends the match and replaces the previous pack, keeping no hover.
+            Event::Pack(pack) if !pack.is_empty() || !self.pack.is_empty() => {
+                *self = Self {
+                    session: self.session + 1,
+                    pack,
+                    ..Self::default()
+                }
+            }
             Event::End | Event::Reset => {
                 *self = Self {
                     session: self.session + 1,
@@ -38,13 +51,17 @@ impl Game {
         }
         Snapshot {
             session: self.session,
-            active: self.active,
+            active: self.active || !self.pack.is_empty(),
             card: self.hover.and_then(|id| self.card(id)),
         }
     }
 
     pub fn is_active(&self) -> bool {
         self.active
+    }
+
+    pub fn pack(&self) -> &[u64] {
+        &self.pack
     }
 
     pub fn object_type(&self, id: u64) -> Option<&str> {
@@ -80,6 +97,13 @@ impl Game {
     }
 
     pub fn card(&self, id: u64) -> Option<CardRef> {
+        if !self.pack.is_empty() {
+            let grp_id = *self.pack.get(usize::try_from(id).ok()?)?;
+            return Some(CardRef {
+                instance_id: id,
+                grp_id,
+            });
+        }
         let obj = self.objects.get(&id)?;
         if obj["type"] != "GameObjectType_Card" {
             return None;

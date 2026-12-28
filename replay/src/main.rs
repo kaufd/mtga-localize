@@ -28,6 +28,10 @@ fn main() -> io::Result<()> {
                 Event::Diff(_) => "diff",
                 Event::Reset => "reset",
                 Event::End => "end",
+                Event::Pack(ref pack) if pack.is_empty() => "pack_clear",
+                Event::Pack(_) => "pack",
+                Event::Login(_) => "login",
+                Event::Account(..) => "account",
                 Event::Hover(None) => "clear",
                 Event::Hover(Some(id)) => {
                     *counts.entry("hover".into()).or_default() += 1;

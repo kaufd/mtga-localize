@@ -93,9 +93,10 @@ fn db_with_duplicate_rules(dir: &Path) -> PathBuf {
         conn.execute(
             "INSERT INTO cards
                 (id, grp_id, version, face, rules_revision, original_name,
-                 original_type_line, original_rules, cost, characteristics)
+                 original_type_line, original_rules, cost, characteristics, draft_order)
              SELECT (SELECT MAX(id) + 1 FROM cards), ?1, ?2, face, rules_revision,
-                    original_name, original_type_line, original_rules, cost, characteristics
+                    original_name, original_type_line, original_rules, cost, characteristics,
+                    draft_order
              FROM cards WHERE grp_id = 401",
             params![grp_id, version],
         )

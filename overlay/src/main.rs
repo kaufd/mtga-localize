@@ -2,7 +2,7 @@ mod mana;
 mod menu;
 
 use catalog::Catalog;
-use engine::{Event, Lang, Tail, Text, hold::Input};
+use engine::{Accounts, Decoder, Event, Lang, Tail, Text, hold::Input};
 use gpui::{
     Application, Bounds, Context, FontStyle, StyledText, TextRun, TextStyle, Timer, Window,
     WindowBounds, WindowOptions, div, prelude::*, px, rgb, rgba, size,
@@ -13,6 +13,7 @@ use objc2::{rc::Retained, runtime::AnyObject};
 use overlay::{
     Rect, Size,
     app::App,
+    draft,
     macos::{self, Platform},
     place,
     settings::Settings,
@@ -307,6 +308,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut last: Option<Rect> = None;
             let _activity = macos::latency_critical();
             let mut fast = false;
+            let mut accounts = Accounts::default();
+            // Arena window and draft layout, read at most once a second while a pack is open.
+            let mut drafting = false;
+            let mut grid: Option<(Rect, i64)> = None;
+            let mut grid_checked: Option<Instant> = None;
             loop {
                 // Fast polling only while Arena is focused, so release and focus loss hide at once.
                 Timer::after(Duration::from_millis(if fast { 12 } else { 250 })).await;
@@ -339,6 +345,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if let Some((handle, events, native)) = &hint {
                     let sample = platform.sample().ok();
                     fast = sample.is_some_and(|s| s.arena_focused);
+                    if !drafting {
+                        grid = None;
+                        grid_checked = None;
+                    } else if grid_checked.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
+                        grid =
+                            macos::arena_pid()
+                                .and_then(macos::arena_window)
+                                .and_then(|window| {
+                                    accounts
+                                        .current
+                                        .as_deref()
+                                        .and_then(macos::column_view)
+                                        .map(|layout| (window, layout))
+                                });
+                        grid_checked = Some(Instant::now());
+                    }
                     let inputs = handle.update(cx, |view, _, _| {
                         if let Some(Pick::Card(lang)) = pick {
                             view.app.dispatch(Input::Lang(lang));
@@ -352,6 +374,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             match item {
                                 Ok(event) => {
                                     log_error = None;
+                                    accounts.apply(&event);
                                     view.app.event_at(event, at);
                                 }
                                 Err(kind) => {
@@ -359,6 +382,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     view.app.event_at(Event::Reset, at);
                                 }
                             }
+                        }
+                        let pack = view.app.pack_len();
+                        drafting = pack > 0;
+                        if drafting {
+                            let cell = sample.zip(grid).and_then(|(s, (window, layout))| {
+                                draft::cell(window, layout, pack, s.cursor)
+                            });
+                            view.app.cell(cell);
                         }
                         view.app.tick(Instant::now());
                         view.app.drain();
@@ -506,6 +537,15 @@ fn start(
 ) {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
+        // Accounts of the previous session let a login be matched before this session's first match.
+        if let Ok(bytes) = std::fs::read(log.with_file_name("Player-prev.log")) {
+            let at = Instant::now();
+            for event in Decoder::default().push(&bytes) {
+                if matches!(event, Event::Account(..)) && tx.send((at, Ok(event))).is_err() {
+                    return;
+                }
+            }
+        }
         let mut tail = Tail::new(log);
         let mut failed = false;
         loop {

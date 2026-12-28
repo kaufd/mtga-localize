@@ -1,12 +1,40 @@
 use serde_json::Value;
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     Full(Value, Option<u64>),
     Diff(Value),
     Hover(Option<u64>),
+    // Bot draft pack as grpIds in log order; empty when no pick is pending or the draft scene is left.
+    Pack(Vec<u64>),
+    // Screen name from the login line, without the `#` tag.
+    Login(String),
+    // Account id and screen name from a match connection.
+    Account(String, String),
     End,
     Reset,
+}
+
+// Account of the current session, kept only in memory. A login maps the screen name to an id seen
+// at an earlier match connection, since the log names the id only when a match connects.
+#[derive(Default)]
+pub struct Accounts {
+    known: HashMap<String, String>,
+    pub current: Option<String>,
+}
+
+impl Accounts {
+    pub fn apply(&mut self, event: &Event) {
+        match event {
+            Event::Login(name) => self.current = self.known.get(name).cloned(),
+            Event::Account(id, name) => {
+                self.known.insert(name.clone(), id.clone());
+                self.current = Some(id.clone());
+            }
+            _ => (),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -21,6 +49,13 @@ impl Decoder {
         for chunk in bytes.split_inclusive(|&b| b == b'\n') {
             self.line.extend_from_slice(chunk);
             if !chunk.ends_with(b"\n") {
+                continue;
+            }
+            if self.record.is_empty()
+                && let Some(event) = line_event(&self.line)
+            {
+                out.push(event);
+                self.line.clear();
                 continue;
             }
             // Unity emits each envelope starting at column zero, nested lines indented.
@@ -58,7 +93,47 @@ impl Decoder {
     }
 }
 
+// Single-line records that do not start with JSON.
+fn line_event(line: &[u8]) -> Option<Event> {
+    let line = std::str::from_utf8(line).ok()?.trim_end();
+    if let Some(name) =
+        line.strip_prefix("[Accounts - Login] Logged in successfully. Display Name: ")
+    {
+        let name = name.rsplit_once('#').map_or(name, |(name, _)| name);
+        return Some(Event::Login(name.to_owned()));
+    }
+    let line = line.strip_prefix("[UnityCrossThreadLogger]")?;
+    if let Some(scene) = line.strip_prefix("Client.SceneChange ") {
+        let scene: Value = serde_json::from_str(scene).ok()?;
+        return (scene["toSceneName"] != "Draft").then(|| Event::Pack(vec![]));
+    }
+    // The pick request is written on the click; the next pack arrives in the answer later.
+    line.starts_with("==> BotDraftDraftPick")
+        .then(|| Event::Pack(vec![]))
+}
+
+fn pack(payload: &Value) -> Vec<u64> {
+    if payload["DraftStatus"] != "PickNext" {
+        return vec![];
+    }
+    payload["DraftPack"]
+        .as_array()
+        .and_then(|ids| ids.iter().map(|id| id.as_str()?.parse().ok()).collect())
+        .unwrap_or_default()
+}
+
 fn decode(mut v: Value, out: &mut Vec<Event>) {
+    // BotDraftDraftStatus and BotDraftDraftPick answer with the draft state as nested JSON.
+    if v["CurrentModule"] == "BotDraft"
+        && let Some(payload) = v["Payload"].as_str()
+        && let Ok(payload) = serde_json::from_str::<Value>(payload)
+    {
+        out.push(Event::Pack(pack(&payload)));
+    }
+    let auth = &v["authenticateResponse"];
+    if let (Some(id), Some(name)) = (auth["clientId"].as_str(), auth["screenName"].as_str()) {
+        out.push(Event::Account(id.to_owned(), name.to_owned()));
+    }
     let p = &v["payload"];
     if p["type"] == "ClientMessageType_UIMessage"
         && let Some(h) = p["uiMessage"].get("onHover")

@@ -33,6 +33,16 @@ fn imports_fixture_and_preserves_inventory() {
     source
         .execute_batch(include_str!("../../fixtures/arena.sql"))
         .unwrap();
+    // Rarity comes first, then creatures, then the title; equal cards keep the grpId order.
+    source
+        .execute_batch(
+            "UPDATE Cards SET Order_MythicToCommon = 1, Order_LandLast = 0, Order_ColorOrder = 0,
+                Order_CreaturesFirst = 0, Order_CMCWithXLast = 0, Order_Title = 'a';
+             UPDATE Cards SET Order_MythicToCommon = 0 WHERE GrpId = 900005;
+             UPDATE Cards SET Order_CreaturesFirst = 1 WHERE GrpId = 900001;
+             UPDATE Cards SET Order_Title = 'b' WHERE GrpId = 900003;",
+        )
+        .unwrap();
     drop(source);
 
     let output = Command::new(env!("CARGO_BIN_EXE_builder"))
@@ -57,7 +67,15 @@ fn imports_fixture_and_preserves_inventory() {
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(schema_version, "2");
+    assert_eq!(schema_version, "3");
+    let order: Vec<i64> = conn
+        .prepare("SELECT grp_id FROM cards ORDER BY draft_order")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(order, vec![900005, 900004, 900003, 900001]);
 
     let mut statuses = BTreeMap::new();
     let mut stmt = conn
