@@ -1,44 +1,53 @@
 # Локальная упаковка и протокол выпуска
 
-28 декабря 2026 года выполнена только локальная упаковка из задачи 10 плана. Это не отчёт о готовой поставке: приложение не запускалось, реальная полная база не проверялась, подпись и приёмка в матче не выполнялись.
+28 декабря 2026 года собрано приложение `dist/MTGA Overlay.app` на реальной базе `data/cards-ru-v6.db` (схема 3) с локальной подписью ad-hoc. Приложение не открывалось, окно и меню в работе не проверялись; приёмка в матче не выполнялась.
 
 ## Скрипт сборки
 
 ```
-bash packaging/build.sh <cards.db> [output.app]
+CARGO_BUILD_JOBS=2 nice -n 19 bash packaging/build.sh data/cards-ru-v6.db
 ```
 
-Без второго аргумента результат создаётся в `dist/MTGA Overlay.app`. Второй аргумент нужен для изолированной проверки во временном каталоге, чтобы не помещать синтетические данные в `dist/`. `dist/` уже исключён из git через `.gitignore`.
+Без второго аргумента результат создаётся в `dist/MTGA Overlay.app`. Второй аргумент нужен для изолированной проверки во временном каталоге, чтобы не помещать синтетические данные в `dist/`. `dist/` уже исключён из git через `.gitignore`. Число задач Cargo задаётся снаружи; сам скрипт его не меняет.
 
 `packaging/build.sh`:
 
 - проверяет наличие исходной базы и отказывается перезаписывать существующий `output.app` (проверка до сборки и повторно перед публикацией);
-- собирает release-бинарники без сети: `cargo build --locked --offline --release -p builder -p overlay`;
+- собирает release-бинарники без сети: `cargo build --locked --offline --release -p builder -p overlay`; GPUI берётся из локальной копии `vendor/gpui`;
 - собирает `Contents/Info.plist`, `Contents/MacOS/overlay` и `Contents/Resources/{cards.db,en.ftl,ru.ftl}` во временном каталоге;
+- кладёт в `Contents/Resources` лицензии `LICENSE.txt` (MIT проекта), `Mana-LICENSE.txt` и `GPUI-LICENSE-APACHE.txt`;
 - проверяет `Info.plist` через `plutil -lint`;
 - запускает `builder audit` на точной копии базы, помещённой в `Contents/Resources/cards.db`; при ненулевом коде выхода временная сборка удаляется, а `.app` не публикуется;
-- переносит готовый `.app` в целевой путь только после успешного аудита.
+- подписывает временную сборку `codesign --force --sign -` и проверяет `codesign --verify --deep --strict`;
+- переносит готовый `.app` в целевой путь только после успешного аудита и проверки подписи.
 
-`packaging/Info.plist` задаёт `CFBundleExecutable = overlay`, `CFBundleIdentifier = local.mtga-overlay`, `LSUIElement = true` и `NSHighResolutionCapable = true`. Минимальная версия macOS не указана: она ещё не определена. Настройки пользователя приложение хранит вне `.app`, в `~/Library/Application Support/MTGA Overlay/settings.conf`; ресурсы базы и языков лежат внутри `Contents/Resources`.
+`packaging/Info.plist` задаёт `CFBundleExecutable = overlay`, `CFBundleIdentifier = local.mtga-overlay`, `LSUIElement = true` и `NSHighResolutionCapable = true`. Минимальная версия macOS не указана: она ещё не определена. Настройки пользователя приложение хранит вне `.app`, в `~/Library/Application Support/MTGA Overlay/settings.conf`; ресурсы базы и языков лежат внутри `Contents/Resources`. Без аргументов исполняемый файл ищет базу относительно себя в `Contents/Resources/cards.db`.
 
-## Проверки
+## Проверки на реальной базе
 
-Среда: macOS 27.3, arm64, Rust/Cargo 1.100.1. Рабочий стол, сеть, GUI и `.app` не запускались.
+Среда: macOS 27.3, arm64. Приложение не открывалось и окон не создавало; запускался только файл внутри `.app` в режиме `--replay`.
 
 | Проверка | Команда | Результат |
 | --- | --- | --- |
 | Синтаксис скрипта | `bash -n packaging/build.sh` | код 0 |
-| Формат plist | `plutil -lint packaging/Info.plist` | `OK` |
+| Аудит базы при сборке | `packaging/build.sh` → `builder audit` | `result: PASS`: инвентарь 27 778, токенов 1 343, карт с правилами 25 029, `ru rules: 25 029/25 029`, цитат ru 14 114/14 114 |
+| Формат plist | `plutil -lint "dist/MTGA Overlay.app/Contents/Info.plist"` | `OK` |
+| Подпись | `codesign --verify --deep --strict --verbose=2` | `valid on disk`, `satisfies its Designated Requirement`, подпись adhoc |
+| Архитектура | `file`, `lipo -archs` | Mach-O 64-bit executable arm64 |
+| Копия базы | `shasum -a 256 data/cards-ru-v6.db …/Contents/Resources/cards.db` | обе `95c7dc017130ba8585a9950ba9cde889bc882cb4e83fef0fc919cb77c2bc448f` |
+| Лицензии | `cmp` с исходниками | `LICENSE.txt`, `Mana-LICENSE.txt`, `GPUI-LICENSE-APACHE.txt` совпадают |
+| Поиск пути к базе без аргумента | `"dist/MTGA Overlay.app/Contents/MacOS/overlay" --replay fixtures/match.log` | `events: 6`, `translations: 3`, `hidden: 5`, `OK`, код 0 |
+| Абсолютные пути пользователя | `grep` по `Contents/Info.plist` и `Contents/Resources` | не найдены |
+| Размер | `du -sh "dist/MTGA Overlay.app"` | 43M |
 
-Синтетические базы собраны во временном каталоге через `builder import` из `fixtures/arena.sql`; в успешном варианте добавлены недостающие локализации `1099–1101` и принятые ручные `ru`-переводы для всех карт.
+## Проверки на синтетической базе
 
-- **Неполная база.** `builder audit` вернул `result: FAIL`, код 1: инвентарь 7, карт с правилами 6, `ru rules: 0/6`, `missing_text: 1`, `untranslated: 5`. `packaging/build.sh` завершился с кодом 1, сообщением `audit failed; bundle not published`; выходной `.app` и реальный `dist/` не созданы.
-- **Полная синтетическая копия.** `builder audit` вернул `result: PASS`, код 0: инвентарь 7, токенов 1, карт с правилами 6, `ru rules: 6/6 (source manual)`. Скрипт завершился с кодом 0. В собранном `.app` присутствуют `Contents/Info.plist`, исполняемый `Contents/MacOS/overlay`, `Contents/Resources/cards.db`, `en.ftl` и `ru.ftl`; `plutil -lint` вложенного plist проходит, `LSUIElement = true`, `CFBundleExecutable = overlay`. Копия базы побайтно совпадает с проверенной исходной, файлы `en.ftl` и `ru.ftl` совпадают с исходными из `overlay/resources/`.
-- **Защита от замены.** Повторный запуск с существующим `.app` завершился с кодом 1 и сообщением `output already exists, refusing to overwrite`; контрольная сумма базы внутри `.app` не изменилась.
+Ранее были проверены отказ при неполной базе и защита от перезаписи: `builder audit` вернул `result: FAIL` на базе без локализаций, сборка завершилась с кодом 1 без публикации `.app`; повторный запуск с существующим `.app` завершился с `output already exists, refusing to overwrite`, контрольная сумма базы внутри `.app` не изменилась.
 
 ## Ограничения
 
-- Проверена только упаковка на синтетических данных; комплектная реальная база с полным покрытием переводами ещё не подготовлена и не проверена.
-- Локальная сборка не подписана и не нотариализована; запуск через Finder, Gatekeeper и поведение без терминала не проверялись.
-- Чистый запуск, сохранение настроек при обновлении, отказ доступа к `Player.log`, повреждение базы, офлайн-режим `--replay` и приёмка в матче не проверялись.
+- Приложение не запускалось двойным щелчком из Finder, меню MTGA и закрытие через «Выход» не проверялись.
+- Подпись локальная ad-hoc, без аккаунта Apple, Developer ID и нотариализации; поведение Gatekeeper при переносе на другой Mac не проверялось.
+- Работа окна над игрой, доступ к `Player.log`, выбор языка и закрытие через меню в реальной сессии не проверялись; `--replay` окон не открывает.
+- Чистый запуск, сохранение настроек при обновлении, повреждение или отсутствие базы и приёмка в матче не проверялись.
 - Скрипт не заменяет собой приёмку задачи 10 и не означает готовность поставки к публичному распространению: условия распространения данных не проверены.

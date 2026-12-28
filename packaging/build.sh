@@ -50,9 +50,12 @@ cp "$db" "$bundle/Contents/Resources/cards.db"
 chmod 644 "$bundle/Contents/Resources/cards.db"
 cp "$root/overlay/resources/en.ftl" "$bundle/Contents/Resources/en.ftl"
 cp "$root/overlay/resources/ru.ftl" "$bundle/Contents/Resources/ru.ftl"
+cp "$root/LICENSE" "$bundle/Contents/Resources/LICENSE.txt"
 cp "$root/overlay/resources/mana/LICENSE" "$bundle/Contents/Resources/Mana-LICENSE.txt"
+cp "$root/vendor/gpui/LICENSE-APACHE" "$bundle/Contents/Resources/GPUI-LICENSE-APACHE.txt"
 chmod 644 "$bundle/Contents/Resources/en.ftl" "$bundle/Contents/Resources/ru.ftl" \
-    "$bundle/Contents/Resources/Mana-LICENSE.txt"
+    "$bundle/Contents/Resources/LICENSE.txt" "$bundle/Contents/Resources/Mana-LICENSE.txt" \
+    "$bundle/Contents/Resources/GPUI-LICENSE-APACHE.txt"
 plutil -lint "$bundle/Contents/Info.plist" >/dev/null
 
 # Audit the exact database placed into the bundle before publishing it.
@@ -60,6 +63,9 @@ if ! "$target/release/builder" audit "$bundle/Contents/Resources/cards.db"; then
     echo "error: audit failed; bundle not published" >&2
     exit 1
 fi
+
+codesign --force --sign - "$bundle"
+codesign --verify --deep --strict "$bundle"
 
 if [ -e "$out" ] || [ -L "$out" ]; then
     echo "error: output appeared during build, refusing to overwrite: $out" >&2
