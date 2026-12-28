@@ -4,7 +4,9 @@
 
 28 декабря 2026 года утверждено техническое задание на MVP. Идёт разработка прототипа.
 
-Неофициальный фанатский проект, не связан с Wizards of the Coast и не одобрен ею. Magic: The Gathering, MTG Arena, тексты карт и символы маны принадлежат Wizards of the Coast LLC. Файл `data/answers-community.json` содержит тексты печатных русских карт из MTGJSON, `data/answers-ai.json` — машинный перевод. Готовая база `data/cards-ru-v6.db` собрана из файлов Arena версии `Data 2026.66.0.4 / GRP 4.1347174` и содержит английские тексты карт и переводы. Шрифт Mana и GPUI распространяются по своим лицензиям, их файлы лежат рядом с ними.
+Неофициальный фанатский проект, не связан с Wizards of the Coast и не одобрен ею. Magic: The Gathering, MTG Arena, тексты карт и символы маны принадлежат Wizards of the Coast LLC. Файл `data/answers-community.json` содержит тексты печатных русских карт из MTGJSON, `data/answers-ai.json` — машинный перевод. Готовая база `data/cards-ru-v6.db` собрана из файлов Arena версии `Data 2026.66.0.4 / GRP 4.1347174` и содержит английские тексты карт и переводы.
+
+Код проекта распространяется по [лицензии MIT](LICENSE). Она не распространяется на тексты карт и переводы в `data/`, [шрифт Mana](overlay/resources/mana/LICENSE) и [GPUI](vendor/gpui/LICENSE-APACHE).
 
 ## Документация
 
