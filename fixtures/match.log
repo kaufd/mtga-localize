@@ -1,0 +1,6 @@
+{"greToClientEvent":{"greToClientMessages":[{"systemSeatIds":[2],"gameStateMessage":{"type":"GameStateType_Full","zones":[{"zoneId":1,"type":"ZoneType_Hand","ownerSeatId":2},{"zoneId":2,"type":"ZoneType_Battlefield"}],"gameObjects":[{"instanceId":162,"grpId":98588,"zoneId":1,"type":"GameObjectType_Card","visibility":"Visibility_Private"}]}}]}}
+{"payload":{"type":"ClientMessageType_UIMessage","uiMessage":{"onHover":{"objectId":162}}}}
+{"greToClientEvent":{"greToClientMessages":[{"gameStateMessage":{"type":"GameStateType_Diff","diffDeletedInstanceIds":[162],"gameObjects":[{"instanceId":279,"grpId":98588,"zoneId":2,"type":"GameObjectType_Card","visibility":"Visibility_Public"}]}}]}}
+{"payload":{"type":"ClientMessageType_UIMessage","uiMessage":{"onHover":{"objectId":279}}}}
+{"payload":{"type":"ClientMessageType_UIMessage","uiMessage":{"onHover":{}}}}
+{"payload":{"type":"ClientMessageType_UIMessage","uiMessage":{"onHover":{"objectId":279}}}}

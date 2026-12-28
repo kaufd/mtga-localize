@@ -1,0 +1,7 @@
+/target/
+/dist/
+/data/
+Player*.log
+*.db*
+*.sqlite*
+.DS_Store

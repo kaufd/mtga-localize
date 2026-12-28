@@ -1,0 +1,3 @@
+[workspace]
+members = ["engine", "replay", "catalog", "overlay", "builder"]
+resolver = "3"

@@ -1,0 +1,15 @@
+[package]
+name = "overlay"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+engine = { path = "../engine" }
+gpui = { version = "0.2", features = ["runtime_shaders"] }
+objc2 = "0.6"
+catalog = { path = "../catalog" }
+raw-window-handle = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSGeometry"] }
+
+[dev-dependencies]
+rusqlite = { version = "0.38", features = ["bundled"] }

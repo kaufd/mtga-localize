@@ -1,0 +1,7 @@
+{
+  "label": "Карта",
+  "payload": {
+    "type": "ClientMessageType_UIMessage",
+    "uiMessage": {"onHover":{"objectId":279}}
+  }
+}

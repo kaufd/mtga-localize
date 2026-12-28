@@ -1,0 +1,8 @@
+[package]
+name = "catalog"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+engine = { path = "../engine" }
+rusqlite = { version = "0.38", features = ["bundled"] }
