@@ -74,7 +74,7 @@ cargo run -p builder -- apply <db> <answers-ai.json> --batch <batch.json>
 
 ## Хранение и пересборка
 
-Итоговые переводы хранятся в git отдельно по источникам: `data/answers-ai.json`, `data/answers-community.json`, `data/answers-manual.json`. Остальное содержимое `data/` git пропускает. База пересоздаётся, а файлы остаются. Пример пересборки:
+Итоговые переводы хранятся в git отдельно по источникам: `data/answers-ai.json`, `data/answers-community.json`, `data/answers-manual.json`. Рядом хранится готовая база `data/cards-ru-v6.db`. Остальное содержимое `data/` git пропускает. База пересоздаётся, а файлы остаются. Пример пересборки:
 
 ```
 cargo run -p builder -- import <Raw_CardDatabase_*.mtga> data/cards-new.db
