@@ -10,12 +10,26 @@ fn card(instance_id: u64, grp_id: u64) -> CardRef {
     }
 }
 
-fn snapshot(session: u64, card: Option<CardRef>) -> Snapshot {
-    Snapshot {
-        session,
-        active: true,
-        card,
-    }
+fn full(ids: &[u64]) -> Event {
+    let objects: Vec<_> = ids
+        .iter()
+        .map(|&id| {
+            json!({
+                "instanceId": id,
+                "grpId": id * 100,
+                "zoneId": 2,
+                "type": "GameObjectType_Card",
+                "visibility": "Visibility_Public"
+            })
+        })
+        .collect();
+    Event::Full(
+        json!({
+            "zones": [{"zoneId": 2, "type": "ZoneType_Battlefield"}],
+            "gameObjects": objects
+        }),
+        None,
+    )
 }
 
 fn text(lang: Lang) -> Text {
@@ -42,6 +56,7 @@ fn lookup_ticket(commands: Vec<Command>) -> engine::hold::Ticket {
 fn both_orders() {
     let card = card(1, 100);
     let body = text(Lang::Ru);
+    let t = Instant::now();
 
     for hover_first in [true, false] {
         let mut hold = Hold::new(Lang::Ru);
@@ -49,14 +64,16 @@ fn both_orders() {
 
         let mut commands = Vec::new();
         if hover_first {
-            commands.extend(hold.update(Input::Snapshot(snapshot(7, Some(card.clone())))));
+            commands.extend(hold.event_at(full(&[1]), t));
+            commands.extend(hold.event_at(Event::Hover(Some(1)), t));
             commands.extend(hold.update(Input::Option(true)));
         } else {
             commands.extend(hold.update(Input::Option(true)));
-            commands.extend(hold.update(Input::Snapshot(snapshot(7, Some(card.clone())))));
+            commands.extend(hold.event_at(full(&[1]), t));
+            commands.extend(hold.event_at(Event::Hover(Some(1)), t));
         }
         let ticket = lookup_ticket(commands);
-        assert_eq!(ticket.session, 7);
+        assert_eq!(ticket.session, 1);
         assert_eq!(ticket.card, card);
         assert_eq!(ticket.lang, Lang::Ru);
 
@@ -75,11 +92,14 @@ fn both_orders() {
 fn stale_reply() {
     let a = card(1, 100);
     let b = card(2, 200);
+    let t = Instant::now();
 
     let mut hold = Hold::new(Lang::Ru);
     hold.update(Input::Focus(true));
     hold.update(Input::Option(true));
-    let ticket_a = lookup_ticket(hold.update(Input::Snapshot(snapshot(1, Some(a.clone())))));
+    assert!(hold.event_at(full(&[1, 2]), t).is_empty());
+    let ticket_a = lookup_ticket(hold.event_at(Event::Hover(Some(1)), t));
+    assert_eq!(ticket_a.card, a);
     assert_eq!(
         hold.update(Input::Reply {
             ticket: ticket_a.clone(),
@@ -89,10 +109,10 @@ fn stale_reply() {
     );
 
     // Another card keeps the shown text until its own text arrives.
-    let ticket_b = lookup_ticket(hold.update(Input::Snapshot(snapshot(1, Some(b.clone())))));
+    let ticket_b = lookup_ticket(hold.event_at(Event::Hover(Some(2)), t));
     assert_eq!(ticket_b.card, b);
 
-    let ticket_a_again = lookup_ticket(hold.update(Input::Snapshot(snapshot(1, Some(a.clone())))));
+    let ticket_a_again = lookup_ticket(hold.event_at(Event::Hover(Some(1)), t));
     let late = hold.update(Input::Reply {
         ticket: ticket_a.clone(),
         text: Some(text(Lang::Ru)),
@@ -124,12 +144,12 @@ fn stale_reply() {
     });
     assert!(late.is_empty());
 
-    let session_one = lookup_ticket(hold.update(Input::Snapshot(snapshot(1, Some(a.clone())))));
+    let session_one = lookup_ticket(hold.event_at(Event::Hover(Some(1)), t));
     hold.update(Input::Reply {
         ticket: session_one.clone(),
         text: Some(text(Lang::En)),
     });
-    let next_match = hold.update(Input::Snapshot(snapshot(2, Some(a.clone()))));
+    let next_match = hold.event_at(full(&[1]), t);
     assert_eq!(next_match.first(), Some(&Command::Hide));
     let late = hold.update(Input::Reply {
         ticket: session_one,

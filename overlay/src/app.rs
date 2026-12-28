@@ -47,10 +47,15 @@ impl App {
     }
     pub fn sample(&mut self, focus: bool, option: bool) {
         let at = Instant::now();
-        for input in [Input::Focus(focus), Input::Option(option), Input::Tick(at)] {
+        for input in [Input::Focus(focus), Input::Option(option)] {
             let commands = self.hold.update(input);
             self.execute(commands, Some((true, at)));
         }
+    }
+    // Ends the empty hover pause; call it after the events of the pass.
+    pub fn tick(&mut self, at: Instant) {
+        let commands = self.hold.update(Input::Tick(at));
+        self.execute(commands, Some((true, at)));
     }
     pub fn event(&mut self, event: Event) {
         self.event_at(event, Instant::now());

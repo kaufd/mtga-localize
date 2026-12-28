@@ -360,11 +360,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 }
                             }
                         }
+                        view.app.tick(Instant::now());
                         view.app.drain();
                         let shown = (view.app.revision(), sample.map(|s| s.visible), view.ui);
                         let redraw = shown != view.shown;
                         // New text over a shown panel replaces it in place instead of hiding.
-                        let replace = view.app.text.is_some() && shown.1.is_some();
+                        let replace = view.app.text.is_some();
                         view.shown = shown;
                         (
                             redraw,

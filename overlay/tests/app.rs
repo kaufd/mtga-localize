@@ -23,6 +23,12 @@ fn initial_full() -> Event {
     )
 }
 
+fn two_cards() -> Event {
+    event(
+        br#"{"greToClientEvent":{"greToClientMessages":[{"systemSeatIds":[2],"gameStateMessage":{"type":"GameStateType_Full","zones":[{"zoneId":2,"type":"ZoneType_Battlefield"}],"gameObjects":[{"instanceId":279,"grpId":98588,"zoneId":2,"type":"GameObjectType_Card","visibility":"Visibility_Public"},{"instanceId":280,"grpId":98588,"zoneId":2,"type":"GameObjectType_Card","visibility":"Visibility_Public"}]}}]}}"#,
+    )
+}
+
 fn diff_without_hover() -> Event {
     event(
         br#"{"greToClientEvent":{"greToClientMessages":[{"gameStateMessage":{"type":"GameStateType_Diff","gameObjects":[{"instanceId":279,"grpId":98588,"zoneId":2,"type":"GameObjectType_Card","visibility":"Visibility_Public"}]}}]}}"#,
@@ -100,6 +106,26 @@ fn focus_return_needs_fresh_hover_and_handles_repeat() {
 
     app.event(Event::Hover(Some(279)));
     wait_text(&mut app);
+}
+
+#[test]
+fn empty_hover_does_not_hide_when_new_card_waits_for_next_pass() {
+    let db = DemoDb::new();
+    let mut app = App::new(Catalog::open(db.path()).unwrap(), Lang::Ru);
+
+    app.sample(true, true);
+    app.event(two_cards());
+    app.event(Event::Hover(Some(279)));
+    wait_text(&mut app);
+
+    let t = Instant::now();
+    app.event_at(Event::Hover(None), t);
+    thread::sleep(Duration::from_millis(160));
+    app.sample(true, true);
+    // The new card arrived during the pause but is processed only on the next pass.
+    app.event_at(Event::Hover(Some(280)), t + Duration::from_millis(100));
+    app.tick(t + Duration::from_millis(160));
+    assert!(app.text.is_some());
 }
 
 #[test]

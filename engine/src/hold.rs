@@ -22,7 +22,6 @@ pub enum Command {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Input {
-    Snapshot(Snapshot),
     Focus(bool),
     Option(bool),
     Lang(Lang),
@@ -87,8 +86,6 @@ impl Hold {
     pub fn update(&mut self, input: Input) -> Vec<Command> {
         let before = self.ticket();
         match input {
-            Input::Snapshot(snapshot) if self.focus => self.snapshot = snapshot,
-            Input::Snapshot(_) => return vec![],
             Input::Focus(focus) => {
                 if self.focus && !focus {
                     // A fresh hover is required after focus returns, even for the same card.

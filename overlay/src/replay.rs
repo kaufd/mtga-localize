@@ -28,7 +28,7 @@ pub fn run(db: &Path, log: &[u8]) -> Result<(), Error> {
         if empty {
             // An empty hover hides the card only after the pause.
             thread::sleep(engine::hold::PAUSE);
-            app.sample(true, true);
+            app.tick(Instant::now());
         }
         if hover {
             let deadline = Instant::now() + Duration::from_secs(2);

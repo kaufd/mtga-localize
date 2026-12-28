@@ -173,7 +173,7 @@ fn log_to_translation() {
             }
         }
     }
-    // The played card leaves the hand and hides the hint; the short empty hover later does not.
+    // Hide вызывает уход карты из руки, а такты паузы этот тест не шлёт.
     assert!(matches!(
         actions.as_slice(),
         [Command::Show(_), Command::Hide, Command::Show(_)]
