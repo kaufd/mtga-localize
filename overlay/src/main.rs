@@ -19,7 +19,8 @@ use overlay::{
     settings::Settings,
 };
 use std::{
-    io::ErrorKind,
+    fs::File,
+    io::{ErrorKind, Read},
     path::PathBuf,
     sync::mpsc,
     thread,
@@ -316,199 +317,208 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             loop {
                 // Fast polling only while Arena is focused, so release and focus loss hide at once.
                 Timer::after(Duration::from_millis(if fast { 12 } else { 250 })).await;
-                if arena_checked.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
-                    arena = menu::arena_running();
-                    arena_checked = Some(Instant::now());
-                }
-                let pick = menu::take();
-                match pick {
-                    Some(Pick::Quit) => {
-                        if let Some((handle, ..)) = &hint {
-                            let _ = handle.update(cx, |view, _, _| {
-                                if let Some(metrics) = &view.app.metrics {
-                                    metrics.report();
-                                }
-                            });
-                        }
-                        let _ = cx.update(|cx| cx.quit());
-                        break;
+                // AppKit objects autoreleased by this pass are freed here, not by whatever pool
+                // the dispatch queue happens to drain.
+                let quit = objc2::rc::autoreleasepool(|_| {
+                    if arena_checked.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
+                        arena = menu::arena_running();
+                        arena_checked = Some(Instant::now());
                     }
-                    Some(Pick::Card(lang)) => settings.card = lang,
-                    Some(Pick::Ui(lang)) => settings.ui = lang,
-                    None => (),
-                }
-                if pick.is_some()
-                    && let Err(e) = settings.save(&config)
-                {
-                    eprintln!("{}: {e}", config.display());
-                }
-                if let Some((handle, events, native)) = &hint {
-                    let sample = platform.sample().ok();
-                    fast = sample.is_some_and(|s| s.arena_focused);
-                    if !drafting {
-                        grid = None;
-                        grid_checked = None;
-                    } else if grid_checked.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
-                        grid =
-                            macos::arena_pid()
-                                .and_then(macos::arena_window)
-                                .and_then(|window| {
+                    let pick = menu::take();
+                    match pick {
+                        Some(Pick::Quit) => {
+                            if let Some((handle, ..)) = &hint {
+                                let _ = handle.update(cx, |view, _, _| {
+                                    if let Some(metrics) = &view.app.metrics {
+                                        metrics.report();
+                                    }
+                                });
+                            }
+                            let _ = cx.update(|cx| cx.quit());
+                            return true;
+                        }
+                        Some(Pick::Card(lang)) => settings.card = lang,
+                        Some(Pick::Ui(lang)) => settings.ui = lang,
+                        None => (),
+                    }
+                    if pick.is_some()
+                        && let Err(e) = settings.save(&config)
+                    {
+                        eprintln!("{}: {e}", config.display());
+                    }
+                    if let Some((handle, events, native)) = &hint {
+                        let sample = platform.sample().ok();
+                        fast = sample.is_some_and(|s| s.arena_focused);
+                        if !drafting {
+                            grid = None;
+                            grid_checked = None;
+                        } else if grid_checked
+                            .is_none_or(|at| at.elapsed() >= Duration::from_secs(1))
+                        {
+                            grid = macos::arena_pid().and_then(macos::arena_window).and_then(
+                                |window| {
                                     accounts
                                         .current
                                         .as_deref()
                                         .and_then(macos::column_view)
                                         .map(|layout| (window, layout))
-                                });
-                        grid_checked = Some(Instant::now());
-                    }
-                    let inputs = handle.update(cx, |view, _, _| {
-                        if let Some(Pick::Card(lang)) = pick {
-                            view.app.dispatch(Input::Lang(lang));
+                                },
+                            );
+                            grid_checked = Some(Instant::now());
                         }
-                        view.ui = settings.ui;
-                        view.app.sample(
-                            sample.is_some_and(|s| s.arena_focused),
-                            sample.is_some_and(|s| s.option),
-                        );
-                        for (at, item) in events.try_iter() {
-                            match item {
-                                Ok(event) => {
-                                    log_error = None;
-                                    accounts.apply(&event);
-                                    view.app.event_at(event, at);
-                                }
-                                Err(kind) => {
-                                    log_error = Some(kind);
-                                    view.app.event_at(Event::Reset, at);
+                        let inputs = handle.update(cx, |view, _, _| {
+                            if let Some(Pick::Card(lang)) = pick {
+                                view.app.dispatch(Input::Lang(lang));
+                            }
+                            view.ui = settings.ui;
+                            view.app.sample(
+                                sample.is_some_and(|s| s.arena_focused),
+                                sample.is_some_and(|s| s.option),
+                            );
+                            for (at, item) in events.try_iter() {
+                                match item {
+                                    Ok(event) => {
+                                        log_error = None;
+                                        accounts.apply(&event);
+                                        view.app.event_at(event, at);
+                                    }
+                                    Err(kind) => {
+                                        log_error = Some(kind);
+                                        view.app.event_at(Event::Reset, at);
+                                    }
                                 }
                             }
+                            let pack = view.app.pack_len();
+                            drafting = pack > 0;
+                            if drafting {
+                                let cell = sample.zip(grid).and_then(|(s, (window, layout))| {
+                                    draft::cell(window, layout, pack, s.cursor)
+                                });
+                                view.app.cell(cell);
+                            }
+                            view.app.tick(Instant::now());
+                            view.app.drain();
+                            let shown = (view.app.revision(), sample.map(|s| s.visible), view.ui);
+                            let redraw = shown != view.shown;
+                            // New text over a shown panel replaces it in place instead of hiding.
+                            let replace = view.app.text.is_some();
+                            view.shown = shown;
+                            (
+                                redraw,
+                                redraw && !replace && std::mem::take(&mut view.visible),
+                            )
+                        });
+                        let Ok((redraw, hide)) = inputs else {
+                            return true;
+                        };
+                        // Hide before layout: hiding must not wait for text shaping or a redraw.
+                        if hide {
+                            macos::hide(native);
                         }
-                        let pack = view.app.pack_len();
-                        drafting = pack > 0;
-                        if drafting {
-                            let cell = sample.zip(grid).and_then(|(s, (window, layout))| {
-                                draft::cell(window, layout, pack, s.cursor)
-                            });
-                            view.app.cell(cell);
-                        }
-                        view.app.tick(Instant::now());
-                        view.app.drain();
-                        let shown = (view.app.revision(), sample.map(|s| s.visible), view.ui);
-                        let redraw = shown != view.shown;
-                        // New text over a shown panel replaces it in place instead of hiding.
-                        let replace = view.app.text.is_some();
-                        view.shown = shown;
-                        (
-                            redraw,
-                            redraw && !replace && std::mem::take(&mut view.visible),
-                        )
-                    });
-                    let Ok((redraw, hide)) = inputs else {
-                        break;
-                    };
-                    // Hide before layout: hiding must not wait for text shaping or a redraw.
-                    if hide {
-                        macos::hide(native);
-                    }
-                    let hidden_at = Instant::now();
-                    let tick = handle.update(cx, |view, window, cx| {
-                        if !view.visible
-                            && let Some(metrics) = &mut view.app.metrics
-                        {
-                            metrics.concealed(view.shown.0, hidden_at);
-                        }
-                        if redraw {
-                            let laid =
-                                view.app.text.as_ref().zip(view.shown.1).and_then(
+                        let hidden_at = Instant::now();
+                        let tick = handle.update(cx, |view, window, cx| {
+                            if !view.visible
+                                && let Some(metrics) = &mut view.app.metrics
+                            {
+                                metrics.concealed(view.shown.0, hidden_at);
+                            }
+                            if redraw {
+                                let laid = view.app.text.as_ref().zip(view.shown.1).and_then(
                                     |(text, visible)| layout(window, text, view.ui, visible),
                                 );
-                            (view.layout, view.blocks) = match laid {
-                                Some((layout, blocks)) => (Some(layout), blocks),
-                                None => (None, Vec::new()),
-                            };
-                            cx.notify();
-                        }
-                        let target = match (sample, view.layout) {
-                            (Some(s), Some(l)) => {
-                                let panel = Size {
-                                    width: l.width as f64,
-                                    height: l.height as f64,
+                                (view.layout, view.blocks) = match laid {
+                                    Some((layout, blocks)) => (Some(layout), blocks),
+                                    None => (None, Vec::new()),
                                 };
-                                Some(place(s.cursor, panel, s.visible))
+                                cx.notify();
                             }
-                            _ => None,
+                            let target = match (sample, view.layout) {
+                                (Some(s), Some(l)) => {
+                                    let panel = Size {
+                                        width: l.width as f64,
+                                        height: l.height as f64,
+                                    };
+                                    Some(place(s.cursor, panel, s.visible))
+                                }
+                                _ => None,
+                            };
+                            let hide = target.is_none() && std::mem::take(&mut view.visible);
+                            // A frame drawn on an earlier pass is already committed to the screen.
+                            let reveal =
+                                !view.visible && view.drawn == view.shown && target.is_some();
+                            (target, hide, reveal, redraw && view.visible)
+                        });
+                        let Ok((target, hide, reveal, swap)) = tick else {
+                            return true;
                         };
-                        let hide = target.is_none() && std::mem::take(&mut view.visible);
-                        // A frame drawn on an earlier pass is already committed to the screen.
-                        let reveal = !view.visible && view.drawn == view.shown && target.is_some();
-                        (target, hide, reveal, redraw && view.visible)
-                    });
-                    let Ok((target, hide, reveal, swap)) = tick else {
-                        break;
-                    };
-                    if hide {
-                        macos::hide(native);
-                    }
-                    // The size changes only with the layout: while hidden, or in a swap. A resize
-                    // draws inside GPUI's `displayLayer:`; a plain move goes after the drawing, so
-                    // in a swap the panel and the window frame leave in one transaction.
-                    let resize = target.is_some_and(|t| {
-                        last.is_none_or(|l| (t.width, t.height) != (l.width, l.height))
-                    });
-                    if redraw && !resize {
-                        macos::display(native);
-                    }
-                    if let Some(bounds) = target
-                        && Some(bounds) != last
-                    {
-                        macos::position(native, bounds);
-                        last = Some(bounds);
-                    }
-                    if reveal {
-                        macos::show(native);
-                        let at = Instant::now();
-                        let _ = handle.update(cx, |view, _, _| {
-                            view.visible = true;
-                            if let Some(metrics) = &mut view.app.metrics {
-                                metrics.revealed(view.shown.0, at);
-                            }
+                        if hide {
+                            macos::hide(native);
+                        }
+                        // The size changes only with the layout: while hidden, or in a swap. A resize
+                        // draws inside GPUI's `displayLayer:`; a plain move goes after the drawing, so
+                        // in a swap the panel and the window frame leave in one transaction.
+                        let resize = target.is_some_and(|t| {
+                            last.is_none_or(|l| (t.width, t.height) != (l.width, l.height))
                         });
-                    }
-                    if redraw && resize {
-                        // Usually drawn by the resize already.
-                        macos::display(native);
-                    }
-                    if swap {
-                        let drawn = handle.update(cx, |view, _, _| {
-                            view.visible = view.drawn == view.shown;
-                            view.visible
-                        });
-                        if drawn.unwrap_or(false) {
-                            macos::flush();
+                        if redraw && !resize {
+                            macos::display(native);
+                        }
+                        if let Some(bounds) = target
+                            && Some(bounds) != last
+                        {
+                            macos::position(native, bounds);
+                            last = Some(bounds);
+                        }
+                        if reveal {
+                            macos::show(native);
                             let at = Instant::now();
                             let _ = handle.update(cx, |view, _, _| {
+                                view.visible = true;
                                 if let Some(metrics) = &mut view.app.metrics {
                                     metrics.revealed(view.shown.0, at);
                                 }
                             });
-                        } else {
-                            macos::hide(native);
+                        }
+                        if redraw && resize {
+                            // Usually drawn by the resize already.
+                            macos::display(native);
+                        }
+                        if swap {
+                            let drawn = handle.update(cx, |view, _, _| {
+                                view.visible = view.drawn == view.shown;
+                                view.visible
+                            });
+                            if drawn.unwrap_or(false) {
+                                macos::flush();
+                                let at = Instant::now();
+                                let _ = handle.update(cx, |view, _, _| {
+                                    if let Some(metrics) = &mut view.app.metrics {
+                                        metrics.revealed(view.shown.0, at);
+                                    }
+                                });
+                            } else {
+                                macos::hide(native);
+                            }
                         }
                     }
-                }
-                let status: &[&str] = match (db_error, arena, log_error) {
-                    (Some(status), ..) => status,
-                    (None, false, _) => &["status-waiting"],
-                    (None, true, Some(ErrorKind::PermissionDenied)) => {
-                        &["status-log-denied", "log-path"]
+                    let status: &[&str] = match (db_error, arena, log_error) {
+                        (Some(status), ..) => status,
+                        (None, false, _) => &["status-waiting"],
+                        (None, true, Some(ErrorKind::PermissionDenied)) => {
+                            &["status-log-denied", "log-path"]
+                        }
+                        (None, true, Some(_)) => &["status-log-missing", "log-path"],
+                        (None, true, None) => &["status-ready"],
+                    };
+                    if menu_state != Some((status, settings)) {
+                        let alert = !matches!(status, ["status-ready"] | ["status-waiting"]);
+                        menu.update(alert, status, settings);
+                        menu_state = Some((status, settings));
                     }
-                    (None, true, Some(_)) => &["status-log-missing", "log-path"],
-                    (None, true, None) => &["status-ready"],
-                };
-                if menu_state != Some((status, settings)) {
-                    let alert = !matches!(status, ["status-ready"] | ["status-waiting"]);
-                    menu.update(alert, status, settings);
-                    menu_state = Some((status, settings));
+                    false
+                });
+                if quit {
+                    break;
                 }
             }
         })
@@ -538,11 +548,15 @@ fn start(
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         // Accounts of the previous session let a login be matched before this session's first match.
-        if let Ok(bytes) = std::fs::read(log.with_file_name("Player-prev.log")) {
+        if let Ok(mut file) = File::open(log.with_file_name("Player-prev.log")) {
             let at = Instant::now();
-            for event in Decoder::default().push(&bytes) {
-                if matches!(event, Event::Account(..)) && tx.send((at, Ok(event))).is_err() {
-                    return;
+            let mut decoder = Decoder::default();
+            let mut buf = [0; 65536];
+            while let Ok(n @ 1..) = file.read(&mut buf) {
+                for event in decoder.push(&buf[..n]) {
+                    if matches!(event, Event::Account(..)) && tx.send((at, Ok(event))).is_err() {
+                        return;
+                    }
                 }
             }
         }

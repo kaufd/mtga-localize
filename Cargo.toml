@@ -1,3 +1,8 @@
 [workspace]
 members = ["engine", "replay", "catalog", "overlay", "builder"]
+exclude = ["vendor"]
 resolver = "3"
+
+# GPUI 0.2.2 with the macOS display link and NSString leaks fixed, see decision 026.
+[patch.crates-io]
+gpui = { path = "vendor/gpui" }

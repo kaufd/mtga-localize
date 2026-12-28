@@ -1,0 +1,2 @@
+# Vendored crate: `cargo fmt --all` follows path dependencies, keep upstream formatting.
+disable_all_formatting = true
