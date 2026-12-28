@@ -28,7 +28,7 @@ fn nearest_rank(sorted: &[Duration], percent: usize) -> Duration {
 const NAMES: [&str; 4] = ["show-hover", "show-option", "switch", "hide"];
 // Recent samples kept per kind; older ones are dropped.
 const LIMIT: usize = 1000;
-const REPORT_EVERY: usize = 50;
+const REPORT_EVERY: usize = 20;
 
 // Show kinds are named after the last required input: the hover event or the Option press.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,8 +56,8 @@ struct Series {
     unpresented: usize,
 }
 
-// Latency from the arrival of the last required input to the first GPUI frame callback
-// after the frame that drew the matching text revision. Stores durations only.
+// Latency from the arrival of the last required input to the moment the window is shown over
+// a presented frame with the matching text revision, or natively hidden. Stores durations only.
 #[derive(Default)]
 pub struct Recorder {
     series: [Series; 4],
@@ -100,20 +100,22 @@ impl Recorder {
         }
     }
 
-    pub fn frame(&mut self, revision: u64, at: Instant) {
-        for pending in [self.hide.take(), self.show.take()].into_iter().flatten() {
-            match pending.revision {
-                Some(done)
-                    if done == revision || (done < revision && pending.kind == Kind::Hide) =>
-                {
-                    self.record(pending.kind, at - pending.start)
-                }
-                Some(done) if done < revision => {
-                    self.series[pending.kind as usize].unpresented += 1
-                }
-                _ if pending.kind == Kind::Hide => self.hide = Some(pending),
-                _ => self.show = Some(pending),
-            }
+    // The window became visible over a presented frame drawn for `revision`.
+    pub fn revealed(&mut self, revision: u64, at: Instant) {
+        let Some(pending) = self.show.take() else {
+            return;
+        };
+        match pending.revision {
+            Some(done) if done == revision => self.record(pending.kind, at - pending.start),
+            Some(done) if done < revision => self.series[pending.kind as usize].unpresented += 1,
+            _ => self.show = Some(pending),
+        }
+    }
+
+    // The window is natively hidden while the app holds `revision`.
+    pub fn concealed(&mut self, revision: u64, at: Instant) {
+        if let Some(pending) = self.hide.take_if(|p| p.revision <= Some(revision)) {
+            self.record(Kind::Hide, at - pending.start);
         }
     }
 
@@ -180,7 +182,7 @@ mod tests {
         let mut recorder = Recorder::default();
         recorder.lookup(Some((Kind::ShowHover, t)));
         recorder.shown(1);
-        recorder.frame(1, later(t, 40));
+        recorder.revealed(1, later(t, 40));
 
         let hover = series(&recorder, Kind::ShowHover);
         assert_eq!(hover.samples, vec![Duration::from_millis(40)]);
@@ -194,7 +196,7 @@ mod tests {
         let mut recorder = Recorder::default();
         recorder.lookup(Some((Kind::ShowOption, t)));
         recorder.shown(1);
-        recorder.frame(1, later(t, 25));
+        recorder.revealed(1, later(t, 25));
 
         let option = series(&recorder, Kind::ShowOption);
         assert_eq!(option.samples, vec![Duration::from_millis(25)]);
@@ -207,10 +209,10 @@ mod tests {
         let mut recorder = Recorder::default();
         recorder.lookup(Some((Kind::ShowHover, t)));
         recorder.shown(1);
-        recorder.frame(1, later(t, 30));
+        recorder.revealed(1, later(t, 30));
         recorder.lookup(Some((Kind::Switch, later(t, 100))));
         recorder.shown(2);
-        recorder.frame(2, later(t, 145));
+        recorder.revealed(2, later(t, 145));
 
         assert_eq!(
             series(&recorder, Kind::ShowHover).samples,
@@ -226,16 +228,21 @@ mod tests {
         let t = Instant::now();
         let mut recorder = Recorder::default();
         recorder.hidden(later(t, 100), 2);
-        recorder.frame(2, later(t, 135));
+        recorder.concealed(2, later(t, 103));
         recorder.hidden(later(t, 200), 3);
-        recorder.frame(4, later(t, 240));
+        recorder.lookup(Some((Kind::ShowHover, later(t, 200))));
+        recorder.shown(4);
+        recorder.concealed(4, later(t, 204));
 
         let hide = series(&recorder, Kind::Hide);
         assert_eq!(
             hide.samples,
-            vec![Duration::from_millis(35), Duration::from_millis(40)]
+            vec![Duration::from_millis(3), Duration::from_millis(4)]
         );
         assert_eq!(hide.total, 2);
+        // Hiding the window does not present the pending text.
+        assert_eq!(series(&recorder, Kind::ShowHover).total, 0);
+        assert!(recorder.show.is_some());
     }
 
     #[test]
@@ -245,7 +252,7 @@ mod tests {
         recorder.lookup(Some((Kind::ShowHover, t)));
         recorder.lookup(Some((Kind::Switch, later(t, 10))));
         recorder.shown(2);
-        recorder.frame(2, later(t, 50));
+        recorder.revealed(2, later(t, 50));
 
         let hover = series(&recorder, Kind::ShowHover);
         assert_eq!(hover.cancelled, 1);
@@ -263,7 +270,7 @@ mod tests {
         let mut recorder = Recorder::default();
         recorder.lookup(Some((Kind::ShowHover, t)));
         recorder.shown(1);
-        recorder.frame(2, later(t, 10));
+        recorder.revealed(2, later(t, 10));
 
         let hover = series(&recorder, Kind::ShowHover);
         assert_eq!(hover.unpresented, 1);

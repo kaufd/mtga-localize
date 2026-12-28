@@ -133,23 +133,24 @@ fn arena_focused() -> bool {
     }
 }
 
-// Use the NSWindow belonging to this precise GPUI view, never a global window list.
-fn native_window(window: &gpui::Window) -> Option<&AnyObject> {
+// The NSView GPUI draws into, taken from this precise GPUI window, never a global window list.
+fn native_view(window: &gpui::Window) -> Option<&AnyObject> {
     let RawWindowHandle::AppKit(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw()
     else {
         return None;
     };
-    unsafe {
-        let view = handle.ns_view.cast::<AnyObject>().as_ref();
-        let native: *mut AnyObject = msg_send![view, window];
-        native.as_ref()
-    }
+    Some(unsafe { handle.ns_view.cast::<AnyObject>().as_ref() })
+}
+
+fn window_of(view: &AnyObject) -> *mut AnyObject {
+    unsafe { msg_send![view, window] }
 }
 
 pub fn configure(window: &gpui::Window) {
-    let Some(native) = native_window(window) else {
+    let Some(view) = native_view(window) else {
         return;
     };
+    let native = window_of(view);
     unsafe {
         let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
         let _: Bool = msg_send![app,setActivationPolicy:1isize];
@@ -159,15 +160,16 @@ pub fn configure(window: &gpui::Window) {
     }
 }
 
-// Keeps our NSWindow on the main thread so it can be resized outside a GPUI window update.
+// Keeps GPUI's NSView on the main thread so the window can be moved, shown and redrawn
+// outside a GPUI window update.
 pub fn native(window: &gpui::Window) -> Option<Retained<AnyObject>> {
-    let native = native_window(window)?;
-    unsafe { Retained::retain(native as *const AnyObject as *mut AnyObject) }
+    let view = native_view(window)?;
+    unsafe { Retained::retain(view as *const AnyObject as *mut AnyObject) }
 }
 
 // Sets the frame in top-left logical coordinates. AppKit resizes synchronously and GPUI then
 // updates the same window, so never call this inside `WindowHandle::update`.
-pub fn position(native: &AnyObject, bounds: Rect) {
+pub fn position(view: &AnyObject, bounds: Rect) {
     unsafe {
         let screens: *mut AnyObject = msg_send![class!(NSScreen), screens];
         let first: *mut AnyObject = msg_send![screens, firstObject];
@@ -176,6 +178,46 @@ pub fn position(native: &AnyObject, bounds: Rect) {
             NSPoint::new(bounds.x, frame.size.height - bounds.y - bounds.height),
             NSSize::new(bounds.width, bounds.height),
         );
-        let _: () = msg_send![native, setFrame: rect, display: Bool::YES];
+        let _: () = msg_send![window_of(view), setFrame: rect, display: Bool::YES];
+    }
+}
+
+// Window opacity is applied by the window server, without a GPUI frame.
+pub fn show(view: &AnyObject) {
+    unsafe {
+        let _: () = msg_send![window_of(view), setAlphaValue: 1.0f64];
+    }
+}
+
+// Commits the change now instead of at the end of this run loop pass. The commit may call
+// GPUI's `displayLayer:`, so never call this inside `WindowHandle::update`.
+pub fn hide(view: &AnyObject) {
+    unsafe {
+        let _: () = msg_send![window_of(view), setAlphaValue: 0.0f64];
+        let _: () = msg_send![class!(CATransaction), flush];
+    }
+}
+
+// Keeps App Nap from stretching the 12 ms poll of this windowless agent app. Idle system
+// sleep stays allowed. The activity lasts while the returned token is held.
+pub fn latency_critical() -> Option<Retained<AnyObject>> {
+    // NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical
+    const OPTIONS: u64 = (0x00FF_FFFF & !(1 << 20)) | 0xFF_0000_0000;
+    unsafe {
+        let info: *mut AnyObject = msg_send![class!(NSProcessInfo), processInfo];
+        let reason: *mut AnyObject =
+            msg_send![class!(NSString), stringWithUTF8String: c"Card hint polling".as_ptr()];
+        let token: *mut AnyObject =
+            msg_send![info, beginActivityWithOptions: OPTIONS, reason: reason];
+        Retained::retain(token)
+    }
+}
+
+// GPUI's `displayLayer:` draws and presents a frame synchronously, without waiting for its
+// display link. GPUI updates the window from it, so never call this inside `WindowHandle::update`.
+pub fn display(view: &AnyObject) {
+    unsafe {
+        let layer: *mut AnyObject = msg_send![view, layer];
+        let _: () = msg_send![layer, display];
     }
 }

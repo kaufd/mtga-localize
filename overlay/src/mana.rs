@@ -4,7 +4,11 @@ use std::{ops::Range, sync::OnceLock};
 
 pub const FAMILY: &str = "OverlaySymbols";
 const NUMBER: u32 = 0xe8e2d4;
-const TOKENS: [&str; 8] = ["W", "U", "B", "R", "G", "C", "T", "X"];
+const ENERGY: u32 = 0xf6c453;
+const SNOW: u32 = 0xb8e4ff;
+const PHYREXIAN: u32 = 0xd77fa8;
+const PAW: u32 = 0xd8b48a;
+const TOKENS: [&str; 12] = ["W", "U", "B", "R", "G", "C", "T", "X", "E", "H", "Si", "P"];
 
 // Symbols GPUI really shapes with the symbol font. Empty until `register` runs.
 static AVAILABLE: OnceLock<Vec<char>> = OnceLock::new();
@@ -35,7 +39,7 @@ fn candidates() -> impl Iterator<Item = char> {
         .iter()
         .map(|t| t.to_string())
         .chain(numbers)
-        .filter_map(|token| glyph(&token).map(|(symbol, _)| symbol))
+        .filter_map(|token| part_symbol(&token).map(|(symbol, _)| symbol))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -54,6 +58,9 @@ fn glyph(token: &str) -> Option<(char, u32)> {
         "C" => (0xe904, 0xcbc2bf),
         "T" => (0xe61a, NUMBER),
         "X" => (0xe615, NUMBER),
+        "E" => (0xe907, ENERGY),
+        "H" => (0xea32, PAW),
+        "Si" => (0xe619, SNOW),
         digits if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) => {
             let n: u32 = digits.parse().ok().filter(|&n| n <= 20)?;
             let code = if n <= 15 { 0xe605 + n } else { 0xe62a + n - 16 };
@@ -62,6 +69,14 @@ fn glyph(token: &str) -> Option<(char, u32)> {
         _ => return None,
     };
     Some((char::from_u32(code)?, color))
+}
+
+// P is only valid as a part of a hybrid token, not on its own.
+fn part_symbol(token: &str) -> Option<(char, u32)> {
+    match token {
+        "P" => Some(('\u{e618}', PHYREXIAN)),
+        _ => glyph(token),
+    }
 }
 
 // Replaces supported `{…}` tokens whose glyph `has` confirms and returns their byte ranges in
@@ -76,16 +91,38 @@ pub fn convert(text: &str, has: impl Fn(char) -> bool) -> (String, Vec<Glyph>) {
         let Some(close) = rest.find('}') else {
             break;
         };
-        match glyph(&rest[1..close]).filter(|&(symbol, _)| has(symbol)) {
-            Some((symbol, color)) => {
-                let start = out.len();
-                out.push(symbol);
-                glyphs.push(Glyph {
-                    range: start..out.len(),
-                    color,
-                });
+        let token = &rest[1..close];
+        let push = |out: &mut String, glyphs: &mut Vec<Glyph>, symbol: char, color: u32| {
+            let start = out.len();
+            out.push(symbol);
+            glyphs.push(Glyph {
+                range: start..out.len(),
+                color,
+            });
+        };
+        if token.contains('/') {
+            let parts: Option<Vec<(char, u32)>> = token
+                .split('/')
+                .map(|part| part_symbol(part).filter(|&(symbol, _)| has(symbol)))
+                .collect();
+            match parts {
+                Some(parts) => {
+                    out.push('(');
+                    for (i, (symbol, color)) in parts.into_iter().enumerate() {
+                        if i > 0 {
+                            out.push('/');
+                        }
+                        push(&mut out, &mut glyphs, symbol, color);
+                    }
+                    out.push(')');
+                }
+                None => out.push_str(&rest[..=close]),
             }
-            None => out.push_str(&rest[..=close]),
+        } else {
+            match glyph(token).filter(|&(symbol, _)| has(symbol)) {
+                Some((symbol, color)) => push(&mut out, &mut glyphs, symbol, color),
+                None => out.push_str(&rest[..=close]),
+            }
         }
         rest = &rest[close + 1..];
     }
@@ -153,8 +190,47 @@ mod tests {
     }
 
     #[test]
+    fn single_new_symbols() {
+        let (text, glyphs) = convert("{E}{H}{Si}", |_| true);
+        assert_eq!(
+            symbols(&text, &glyphs),
+            ["\u{e907}", "\u{ea32}", "\u{e619}"]
+        );
+        assert_eq!(glyphs.len(), 3);
+        assert_eq!(text, "\u{e907}\u{ea32}\u{e619}");
+    }
+
+    #[test]
+    fn hybrid_tokens() {
+        let (text, glyphs) = convert("{U/B}{U/B}", |_| true);
+        assert_eq!(text, "(\u{e601}/\u{e602})(\u{e601}/\u{e602})");
+        assert_eq!(
+            symbols(&text, &glyphs),
+            ["\u{e601}", "\u{e602}", "\u{e601}", "\u{e602}"]
+        );
+        let ranges: Vec<Range<usize>> = glyphs.iter().map(|g| g.range.clone()).collect();
+        assert_eq!(ranges, [1..4, 5..8, 10..13, 14..17]);
+        let colors: Vec<u32> = glyphs.iter().map(|g| g.color).collect();
+        assert_eq!(colors, [0x6ec3f0, 0xc9b2d9, 0x6ec3f0, 0xc9b2d9]);
+    }
+
+    #[test]
+    fn phyrexian_and_digit_hybrid() {
+        let (text, glyphs) = convert("{W/P}{2/U}", |_| true);
+        assert_eq!(text, "(\u{e600}/\u{e618})(\u{e607}/\u{e601})");
+        assert_eq!(
+            symbols(&text, &glyphs),
+            ["\u{e600}", "\u{e618}", "\u{e607}", "\u{e601}"]
+        );
+        let ranges: Vec<Range<usize>> = glyphs.iter().map(|g| g.range.clone()).collect();
+        assert_eq!(ranges, [1..4, 5..8, 10..13, 14..17]);
+        let colors: Vec<u32> = glyphs.iter().map(|g| g.color).collect();
+        assert_eq!(colors, [0xf8f0c8, PHYREXIAN, NUMBER, 0x6ec3f0]);
+    }
+
+    #[test]
     fn unsupported_tokens_stay_whole() {
-        let source = "Заплатите {W/U}, {Q}, {Т} или {21}. Без {закрытия";
+        let source = "Заплатите {W/Q}, {P}, {W/}, {Q}, {Т} или {21}. Без {закрытия";
         let (text, glyphs) = convert(source, |_| true);
         assert!(glyphs.is_empty());
         assert_eq!(text, source);
@@ -162,9 +238,19 @@ mod tests {
 
     #[test]
     fn mixed_supported_and_unsupported() {
-        let (text, glyphs) = convert("{G/P}{G}{X}", |_| true);
-        assert_eq!(text, "{G/P}\u{e604}\u{e615}");
+        let (text, glyphs) = convert("{G/Q}{G}{X}", |_| true);
+        assert_eq!(text, "{G/Q}\u{e604}\u{e615}");
         assert_eq!(glyphs[0].range, 5..8);
+    }
+
+    #[test]
+    fn missing_part_keeps_hybrid_token() {
+        let (text, glyphs) = convert("{G/P}{G}{W/U}", |symbol| symbol != '\u{e618}');
+        assert_eq!(text, "{G/P}\u{e604}(\u{e600}/\u{e601})");
+        assert_eq!(
+            symbols(&text, &glyphs),
+            ["\u{e604}", "\u{e600}", "\u{e601}"]
+        );
     }
 
     #[test]

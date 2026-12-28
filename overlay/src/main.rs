@@ -25,8 +25,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-// Window side while nothing is shown. The window stays ordered in and transparent.
-const HIDDEN: f64 = 1.;
+// Window side before the first hint. The window takes the exact panel size only while hidden
+// and is hidden by opacity, so showing and hiding need no resize.
+const INITIAL: f64 = 1.;
 // Tried in order: shrink padding first, then widen.
 const LAYOUTS: [(f32, f32); 3] = [(420., 16.), (420., 8.), (640., 8.)];
 const LINE_HEIGHT: f32 = 1.4;
@@ -211,39 +212,18 @@ struct Hint {
     blocks: Vec<Block>,
     // Text revision, screen area and interface language the layout was computed for.
     shown: (u64, Option<Rect>, Lang),
-    // The panel is drawn only while open; the window is grown only after `clear`.
-    open: bool,
-    // A transparent frame was presented, so growing the window cannot reveal an old card.
-    clear: bool,
+    // `shown` as of the last drawn frame. GPUI presents each frame right after drawing it.
+    drawn: (u64, Option<Rect>, Lang),
+    // The window is opaque. Set only over a frame drawn for `shown`, never over an old card.
+    visible: bool,
 }
 
 impl Render for Hint {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let empty = !self.open;
-        // A closed frame still holding text shows the state before that text arrived.
-        let revision = if empty && self.layout.is_some() {
-            self.shown.0 - 1
-        } else {
-            self.shown.0
-        };
-        // GPUI runs next-frame callbacks before drawing the following frame, so this fires
-        // after the frame drawn from this render was presented, not at the physical scanout.
-        let view = cx.entity().downgrade();
-        window.on_next_frame(move |_, cx| {
-            let at = Instant::now();
-            let _ = view.update(cx, |hint, _| {
-                if empty {
-                    hint.clear = true;
-                }
-                if let Some(metrics) = &mut hint.app.metrics {
-                    metrics.frame(revision, at);
-                }
-            });
-        });
-        let Some(layout) = self.layout.filter(|_| self.open) else {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.drawn = self.shown;
+        let Some(layout) = self.layout else {
             return div();
         };
-        self.clear = false;
         let mut panel = div()
             .w(px(layout.width))
             .rounded_lg()
@@ -325,6 +305,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut arena_checked: Option<Instant> = None;
             let mut log_error: Option<ErrorKind> = None;
             let mut last: Option<Rect> = None;
+            let _activity = macos::latency_critical();
             let mut fast = false;
             loop {
                 // Fast polling only while Arena is focused, so release and focus loss hide at once.
@@ -358,81 +339,99 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if let Some((handle, events, native)) = &hint {
                     let sample = platform.sample().ok();
                     fast = sample.is_some_and(|s| s.arena_focused);
-                    let bounds =
-                        handle.update(cx, |view, window, cx| {
-                            if let Some(Pick::Card(lang)) = pick {
-                                view.app.dispatch(Input::Lang(lang));
-                            }
-                            view.ui = settings.ui;
-                            view.app.sample(
-                                sample.is_some_and(|s| s.arena_focused),
-                                sample.is_some_and(|s| s.option),
-                            );
-                            for (at, item) in events.try_iter() {
-                                match item {
-                                    Ok(event) => {
-                                        log_error = None;
-                                        view.app.event_at(event, at);
-                                    }
-                                    Err(kind) => {
-                                        log_error = Some(kind);
-                                        view.app.event_at(Event::Reset, at);
-                                    }
+                    let inputs = handle.update(cx, |view, _, _| {
+                        if let Some(Pick::Card(lang)) = pick {
+                            view.app.dispatch(Input::Lang(lang));
+                        }
+                        view.ui = settings.ui;
+                        view.app.sample(
+                            sample.is_some_and(|s| s.arena_focused),
+                            sample.is_some_and(|s| s.option),
+                        );
+                        for (at, item) in events.try_iter() {
+                            match item {
+                                Ok(event) => {
+                                    log_error = None;
+                                    view.app.event_at(event, at);
+                                }
+                                Err(kind) => {
+                                    log_error = Some(kind);
+                                    view.app.event_at(Event::Reset, at);
                                 }
                             }
-                            view.app.drain();
-                            let visible = sample.map(|s| s.visible);
-                            let shown = (view.app.revision(), visible, view.ui);
-                            if shown != view.shown {
-                                view.shown = shown;
-                                let laid = view.app.text.as_ref().zip(visible).and_then(
-                                    |(text, visible)| layout(window, text, view.ui, visible),
-                                );
-                                (view.layout, view.blocks) = match laid {
-                                    Some((layout, blocks)) => (Some(layout), blocks),
-                                    None => (None, Vec::new()),
-                                };
-                                if view.open {
-                                    view.open = false;
-                                    view.clear = false;
-                                }
-                                cx.notify();
-                            }
-                            let target = match (sample, view.layout) {
-                                (Some(s), Some(l)) => {
-                                    let panel = Size {
-                                        width: l.width as f64,
-                                        height: l.height as f64,
-                                    };
-                                    Some(place(s.cursor, panel, s.visible))
-                                }
-                                _ => None,
-                            };
-                            if view.open && target.is_none() {
-                                view.open = false;
-                                view.clear = false;
-                                cx.notify();
-                            }
-                            // Grow only over a presented transparent frame, never over an old card.
-                            if !view.open && view.clear && target.is_some() {
-                                view.open = true;
-                                cx.notify();
-                            }
-                            if view.open {
-                                target
-                            } else {
-                                // Shrink in place: hiding must not wait for a redraw.
-                                last.map(|r| Rect::new(r.x, r.y, HIDDEN, HIDDEN))
-                            }
-                        });
-                    let Ok(bounds) = bounds else {
+                        }
+                        view.app.drain();
+                        let shown = (view.app.revision(), sample.map(|s| s.visible), view.ui);
+                        let redraw = shown != view.shown;
+                        view.shown = shown;
+                        (redraw, redraw && std::mem::take(&mut view.visible))
+                    });
+                    let Ok((redraw, hide)) = inputs else {
                         break;
                     };
-                    if let Some(bounds) = bounds
+                    // Hide before layout: hiding must not wait for text shaping or a redraw.
+                    if hide {
+                        macos::hide(native);
+                    }
+                    let hidden_at = Instant::now();
+                    let tick = handle.update(cx, |view, window, cx| {
+                        if !view.visible
+                            && let Some(metrics) = &mut view.app.metrics
+                        {
+                            metrics.concealed(view.shown.0, hidden_at);
+                        }
+                        if redraw {
+                            let laid =
+                                view.app.text.as_ref().zip(view.shown.1).and_then(
+                                    |(text, visible)| layout(window, text, view.ui, visible),
+                                );
+                            (view.layout, view.blocks) = match laid {
+                                Some((layout, blocks)) => (Some(layout), blocks),
+                                None => (None, Vec::new()),
+                            };
+                            cx.notify();
+                        }
+                        let target = match (sample, view.layout) {
+                            (Some(s), Some(l)) => {
+                                let panel = Size {
+                                    width: l.width as f64,
+                                    height: l.height as f64,
+                                };
+                                Some(place(s.cursor, panel, s.visible))
+                            }
+                            _ => None,
+                        };
+                        let hide = target.is_none() && std::mem::take(&mut view.visible);
+                        // A frame drawn on an earlier pass is already committed to the screen.
+                        let reveal = !view.visible && view.drawn == view.shown && target.is_some();
+                        (target, hide, reveal)
+                    });
+                    let Ok((target, hide, reveal)) = tick else {
+                        break;
+                    };
+                    if hide {
+                        macos::hide(native);
+                    }
+                    // The size changes only with the layout, on a redraw pass while hidden.
+                    if let Some(bounds) = target
                         && Some(bounds) != last
                     {
                         macos::position(native, bounds);
                         last = Some(bounds);
+                    }
+                    if reveal {
+                        macos::show(native);
+                        let at = Instant::now();
+                        let _ = handle.update(cx, |view, _, _| {
+                            view.visible = true;
+                            if let Some(metrics) = &mut view.app.metrics {
+                                metrics.revealed(view.shown.0, at);
+                            }
+                        });
+                    }
+                    if redraw {
+                        // Draw the new state now; it is revealed on the next tick.
+                        macos::display(native);
                     }
                 }
                 let status: &[&str] = match (db_error, arena, log_error) {
@@ -463,7 +462,7 @@ fn bundled_db() -> Result<PathBuf, Box<dyn std::error::Error>> {
         .join("../Resources/cards.db"))
 }
 
-// Opens the always-shown, minimal transparent hint window and starts reading Player.log.
+// Opens the always-ordered-in hint window, hidden by opacity, and starts reading Player.log.
 fn start(
     cx: &mut gpui::App,
     app: App,
@@ -507,7 +506,7 @@ fn start(
         cx.text_system(),
         include_bytes!("../resources/mana/mana.ttf"),
     );
-    let bounds = Bounds::centered(None, size(px(HIDDEN as f32), px(HIDDEN as f32)), cx);
+    let bounds = Bounds::centered(None, size(px(INITIAL as f32), px(INITIAL as f32)), cx);
     let handle = cx
         .open_window(
             WindowOptions {
@@ -530,8 +529,8 @@ fn start(
                     layout: None,
                     blocks: Vec::new(),
                     shown: (0, None, ui),
-                    open: false,
-                    clear: false,
+                    drawn: (0, None, ui),
+                    visible: false,
                 })
             },
         )
@@ -541,6 +540,7 @@ fn start(
         .ok()
         .flatten()
         .expect("native overlay window");
+    macos::hide(&native);
     (handle, rx, native)
 }
 
