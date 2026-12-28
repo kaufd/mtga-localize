@@ -1,4 +1,9 @@
 use crate::{CardRef, Event, Game, Lang, Snapshot, Text};
+use std::time::{Duration, Instant};
+
+// Arena writes an empty hover between neighbouring cards and the next ID about 85-140 ms
+// later, so an empty hover hides the held card only after this pause.
+pub const PAUSE: Duration = Duration::from_millis(150);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ticket {
@@ -21,6 +26,8 @@ pub enum Input {
     Focus(bool),
     Option(bool),
     Lang(Lang),
+    // Current time, to end the pause after an empty hover.
+    Tick(Instant),
     Reply { ticket: Ticket, text: Option<Text> },
 }
 
@@ -32,6 +39,8 @@ pub struct Hold {
     lang: Lang,
     generation: u64,
     shown: bool,
+    // Arrival of an empty hover and the card it keeps until `PAUSE` ends.
+    blank: Option<(Instant, CardRef)>,
 }
 
 impl Hold {
@@ -44,16 +53,35 @@ impl Hold {
             lang,
             generation: 0,
             shown: false,
+            blank: None,
         }
     }
 
-    // Hover events arriving while Arena is in the background are dropped.
     pub fn event(&mut self, event: Event) -> Vec<Command> {
-        if !self.focus && matches!(event, Event::Hover(_)) {
+        self.event_at(event, Instant::now())
+    }
+
+    pub fn event_at(&mut self, event: Event, at: Instant) -> Vec<Command> {
+        if !self.focus {
+            // Hover events arriving while Arena is in the background are dropped.
+            if !matches!(event, Event::Hover(_)) {
+                self.game.apply(event);
+            }
             return vec![];
         }
+        let empty = event == Event::Hover(None);
+        let before = self.ticket();
         let snapshot = self.game.apply(event);
-        self.update(Input::Snapshot(snapshot))
+        let since = self.blank.take().map(|(since, _)| since);
+        // The kept card is dropped at once by a new card, a new match or its own removal.
+        let held = before.as_ref().map(|ticket| ticket.card.clone());
+        self.blank = since.or(empty.then_some(at)).zip(held).filter(|(_, card)| {
+            snapshot.card.is_none()
+                && snapshot.session == self.snapshot.session
+                && self.game.card(card.instance_id).as_ref() == Some(card)
+        });
+        self.snapshot = snapshot;
+        self.change(before)
     }
 
     pub fn update(&mut self, input: Input) -> Vec<Command> {
@@ -71,23 +99,48 @@ impl Hold {
             }
             Input::Option(option) => self.option = option,
             Input::Lang(lang) => self.lang = lang,
-            Input::Reply { ticket, text } => {
-                if before.as_ref() == Some(&ticket)
-                    && let Some(text) = text
+            Input::Tick(at) => {
+                if !self
+                    .blank
+                    .as_ref()
+                    .is_some_and(|(since, _)| at.saturating_duration_since(*since) >= PAUSE)
                 {
-                    self.shown = true;
-                    return vec![Command::Show(text)];
+                    return vec![];
                 }
-                return vec![];
+                self.blank = None;
+            }
+            Input::Reply { ticket, text } => {
+                if before.as_ref() != Some(&ticket) {
+                    return vec![];
+                }
+                return match text {
+                    Some(text) => {
+                        self.shown = true;
+                        vec![Command::Show(text)]
+                    }
+                    None if std::mem::take(&mut self.shown) => vec![Command::Hide],
+                    None => vec![],
+                };
             }
         }
+        self.change(before)
+    }
+
+    fn change(&mut self, before: Option<Ticket>) -> Vec<Command> {
         let next = self.ticket();
+        if next.is_none() {
+            self.blank = None;
+        }
         if before == next {
             return vec![];
         }
         self.generation += 1;
         let mut commands = Vec::new();
-        if self.shown {
+        // Another card in the same match replaces the shown text when its own text arrives.
+        let replace = before
+            .zip(next.as_ref())
+            .is_some_and(|(before, next)| before.session == next.session);
+        if self.shown && !replace {
             commands.push(Command::Hide);
             self.shown = false;
         }
@@ -105,7 +158,8 @@ impl Hold {
         Some(Ticket {
             session: self.snapshot.session,
             generation: self.generation,
-            card: self.snapshot.card.clone()?,
+            card: (self.snapshot.card.clone())
+                .or_else(|| self.blank.as_ref().map(|(_, card)| card.clone()))?,
             lang: self.lang,
         })
     }

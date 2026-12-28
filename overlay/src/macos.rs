@@ -189,11 +189,17 @@ pub fn show(view: &AnyObject) {
     }
 }
 
-// Commits the change now instead of at the end of this run loop pass. The commit may call
-// GPUI's `displayLayer:`, so never call this inside `WindowHandle::update`.
 pub fn hide(view: &AnyObject) {
     unsafe {
         let _: () = msg_send![window_of(view), setAlphaValue: 0.0f64];
+    }
+    flush();
+}
+
+// Commits pending changes now instead of at the end of this run loop pass. The commit may
+// call GPUI's `displayLayer:`, so never call this inside `WindowHandle::update`.
+pub fn flush() {
+    unsafe {
         let _: () = msg_send![class!(CATransaction), flush];
     }
 }

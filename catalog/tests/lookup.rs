@@ -173,15 +173,10 @@ fn log_to_translation() {
             }
         }
     }
+    // The played card leaves the hand and hides the hint; the short empty hover later does not.
     assert!(matches!(
         actions.as_slice(),
-        [
-            Command::Show(_),
-            Command::Hide,
-            Command::Show(_),
-            Command::Hide,
-            Command::Show(_)
-        ]
+        [Command::Show(_), Command::Hide, Command::Show(_)]
     ));
     for action in actions {
         if let Command::Show(text) = action {

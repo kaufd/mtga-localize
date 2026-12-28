@@ -23,7 +23,13 @@ pub fn run(db: &Path, log: &[u8]) -> Result<(), Error> {
     let mut hidden = 0;
     for event in events {
         let hover = matches!(event, Event::Hover(Some(_)));
+        let empty = event == Event::Hover(None);
         app.event(event);
+        if empty {
+            // An empty hover hides the card only after the pause.
+            thread::sleep(engine::hold::PAUSE);
+            app.sample(true, true);
+        }
         if hover {
             let deadline = Instant::now() + Duration::from_secs(2);
             loop {

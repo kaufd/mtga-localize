@@ -363,8 +363,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         view.app.drain();
                         let shown = (view.app.revision(), sample.map(|s| s.visible), view.ui);
                         let redraw = shown != view.shown;
+                        // New text over a shown panel replaces it in place instead of hiding.
+                        let replace = view.app.text.is_some() && shown.1.is_some();
                         view.shown = shown;
-                        (redraw, redraw && std::mem::take(&mut view.visible))
+                        (
+                            redraw,
+                            redraw && !replace && std::mem::take(&mut view.visible),
+                        )
                     });
                     let Ok((redraw, hide)) = inputs else {
                         break;
@@ -404,15 +409,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         let hide = target.is_none() && std::mem::take(&mut view.visible);
                         // A frame drawn on an earlier pass is already committed to the screen.
                         let reveal = !view.visible && view.drawn == view.shown && target.is_some();
-                        (target, hide, reveal)
+                        (target, hide, reveal, redraw && view.visible)
                     });
-                    let Ok((target, hide, reveal)) = tick else {
+                    let Ok((target, hide, reveal, swap)) = tick else {
                         break;
                     };
                     if hide {
                         macos::hide(native);
                     }
-                    // The size changes only with the layout, on a redraw pass while hidden.
+                    // The size changes only with the layout: while hidden, or in a swap. A resize
+                    // draws inside GPUI's `displayLayer:`; a plain move goes after the drawing, so
+                    // in a swap the panel and the window frame leave in one transaction.
+                    let resize = target.is_some_and(|t| {
+                        last.is_none_or(|l| (t.width, t.height) != (l.width, l.height))
+                    });
+                    if redraw && !resize {
+                        macos::display(native);
+                    }
                     if let Some(bounds) = target
                         && Some(bounds) != last
                     {
@@ -429,9 +442,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             }
                         });
                     }
-                    if redraw {
-                        // Draw the new state now; it is revealed on the next tick.
+                    if redraw && resize {
+                        // Usually drawn by the resize already.
                         macos::display(native);
+                    }
+                    if swap {
+                        let drawn = handle.update(cx, |view, _, _| {
+                            view.visible = view.drawn == view.shown;
+                            view.visible
+                        });
+                        if drawn.unwrap_or(false) {
+                            macos::flush();
+                            let at = Instant::now();
+                            let _ = handle.update(cx, |view, _, _| {
+                                if let Some(metrics) = &mut view.app.metrics {
+                                    metrics.revealed(view.shown.0, at);
+                                }
+                            });
+                        } else {
+                            macos::hide(native);
+                        }
                     }
                 }
                 let status: &[&str] = match (db_error, arena, log_error) {

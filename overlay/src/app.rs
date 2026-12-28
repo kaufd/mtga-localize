@@ -47,7 +47,7 @@ impl App {
     }
     pub fn sample(&mut self, focus: bool, option: bool) {
         let at = Instant::now();
-        for input in [Input::Focus(focus), Input::Option(option)] {
+        for input in [Input::Focus(focus), Input::Option(option), Input::Tick(at)] {
             let commands = self.hold.update(input);
             self.execute(commands, Some((true, at)));
         }
@@ -57,7 +57,7 @@ impl App {
     }
     // `at` is when the event reached the app, before it waited for the UI loop.
     pub fn event_at(&mut self, event: Event, at: Instant) {
-        let commands = self.hold.event(event);
+        let commands = self.hold.event_at(event, at);
         self.execute(commands, Some((false, at)));
     }
     pub fn drain(&mut self) {
@@ -75,7 +75,6 @@ impl App {
     }
     // `cause` is the arrival time of the input and whether it was a key sample.
     fn execute(&mut self, commands: Vec<Command>, cause: Option<(bool, Instant)>) {
-        let switch = commands.contains(&Command::Hide);
         for command in commands {
             match command {
                 Command::Hide => {
@@ -95,7 +94,8 @@ impl App {
                 Command::Lookup(ticket) => {
                     if let Some(metrics) = &mut self.metrics {
                         metrics.lookup(cause.map(|(key, at)| {
-                            let kind = match (key, switch) {
+                            // A lookup while text is shown replaces it: a switch.
+                            let kind = match (key, self.text.is_some()) {
                                 (true, _) => Kind::ShowOption,
                                 (false, true) => Kind::Switch,
                                 (false, false) => Kind::ShowHover,

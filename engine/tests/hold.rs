@@ -1,6 +1,7 @@
-use engine::hold::{Command, Hold, Input};
+use engine::hold::{Command, Hold, Input, PAUSE};
 use engine::*;
 use serde_json::json;
+use std::time::{Duration, Instant};
 
 fn card(instance_id: u64, grp_id: u64) -> CardRef {
     CardRef {
@@ -87,9 +88,9 @@ fn stale_reply() {
         vec![Command::Show(text(Lang::Ru))]
     );
 
-    let switch = hold.update(Input::Snapshot(snapshot(1, Some(b.clone()))));
-    assert_eq!(switch.first(), Some(&Command::Hide));
-    assert!(matches!(switch.get(1), Some(Command::Lookup(_))));
+    // Another card keeps the shown text until its own text arrives.
+    let ticket_b = lookup_ticket(hold.update(Input::Snapshot(snapshot(1, Some(b.clone())))));
+    assert_eq!(ticket_b.card, b);
 
     let ticket_a_again = lookup_ticket(hold.update(Input::Snapshot(snapshot(1, Some(a.clone())))));
     let late = hold.update(Input::Reply {
@@ -103,15 +104,13 @@ fn stale_reply() {
         ticket: ticket_a_again.clone(),
         text: Some(text(Lang::Ru)),
     });
-    let lang_switch = hold.update(Input::Lang(Lang::En));
-    assert_eq!(lang_switch.first(), Some(&Command::Hide));
+    let en_ticket = lookup_ticket(hold.update(Input::Lang(Lang::En)));
     let late = hold.update(Input::Reply {
         ticket: ticket_a_again,
         text: Some(text(Lang::En)),
     });
     assert!(late.is_empty());
 
-    let en_ticket = lookup_ticket(lang_switch.into_iter().skip(1).collect());
     hold.update(Input::Reply {
         ticket: en_ticket.clone(),
         text: Some(text(Lang::En)),
@@ -182,4 +181,67 @@ fn focus_return_needs_fresh_hover() {
     let fresh = lookup_ticket(hold.event(Event::Hover(Some(1))));
     assert_eq!(fresh.card, first.card);
     assert_ne!(fresh.generation, first.generation);
+}
+
+#[test]
+fn empty_hover_pause() {
+    let ms = Duration::from_millis;
+    let t = Instant::now();
+    let object = |id: u64| {
+        json!({
+            "instanceId": id,
+            "grpId": id * 100,
+            "zoneId": 2,
+            "type": "GameObjectType_Card",
+            "visibility": "Visibility_Public"
+        })
+    };
+    let mut hold = Hold::new(Lang::Ru);
+    hold.update(Input::Focus(true));
+    hold.update(Input::Option(true));
+    let full = json!({
+        "zones": [{"zoneId": 2, "type": "ZoneType_Battlefield"}],
+        "gameObjects": [object(1), object(2)]
+    });
+    hold.event_at(Event::Full(full, Some(1)), t);
+    let show = |hold: &mut Hold, id: u64, at: Instant| {
+        let ticket = lookup_ticket(hold.event_at(Event::Hover(Some(id)), at));
+        assert_eq!(ticket.card, card(id, id * 100));
+        hold.update(Input::Reply {
+            ticket,
+            text: Some(text(Lang::Ru)),
+        });
+    };
+
+    // A new card during the pause replaces the old one without hiding it.
+    show(&mut hold, 1, t);
+    assert!(hold.event_at(Event::Hover(None), t + ms(10)).is_empty());
+    assert!(hold.update(Input::Tick(t + ms(100))).is_empty());
+    show(&mut hold, 2, t + ms(120));
+
+    // Without a new card the text hides once the pause ends.
+    assert!(hold.event_at(Event::Hover(None), t + ms(200)).is_empty());
+    assert!(
+        hold.update(Input::Tick(t + ms(200) + PAUSE - ms(1)))
+            .is_empty()
+    );
+    assert_eq!(
+        hold.update(Input::Tick(t + ms(200) + PAUSE)),
+        vec![Command::Hide]
+    );
+
+    // Releasing Option during the pause hides at once and ends the pause.
+    show(&mut hold, 1, t + ms(400));
+    hold.event_at(Event::Hover(None), t + ms(410));
+    assert_eq!(hold.update(Input::Option(false)), vec![Command::Hide]);
+    assert!(hold.update(Input::Option(true)).is_empty());
+
+    // Removing the kept card hides at once.
+    show(&mut hold, 2, t + ms(600));
+    hold.event_at(Event::Hover(None), t + ms(610));
+    let removed = hold.event_at(
+        Event::Diff(json!({"diffDeletedInstanceIds": [2]})),
+        t + ms(620),
+    );
+    assert_eq!(removed, vec![Command::Hide]);
 }

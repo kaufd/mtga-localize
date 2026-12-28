@@ -79,7 +79,7 @@ impl Game {
         }
     }
 
-    fn card(&self, id: u64) -> Option<CardRef> {
+    pub fn card(&self, id: u64) -> Option<CardRef> {
         let obj = self.objects.get(&id)?;
         if obj["type"] != "GameObjectType_Card" {
             return None;
