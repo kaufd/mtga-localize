@@ -8,7 +8,7 @@
 # overlay/src/main.rs; no manual linker flags are added here.
 [CmdletBinding(DefaultParameterSetName = 'Db')]
 param(
-    [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'Db')][string]$Db,
+    [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'Db')][string]$Database,
     [Parameter(Mandatory = $true, ParameterSetName = 'NoDb')][switch]$WithoutDatabase,
     [Parameter(Position = 1)][string]$Out
 )
@@ -45,9 +45,9 @@ $root = Split-Path -Parent $PSScriptRoot
 $out = if ($Out) { Get-FullPath $Out } else { Join-Path $root 'dist\MTGA Overlay' }
 
 if (-not $WithoutDatabase) {
-    $db = Get-FullPath $Db
-    if (-not (Test-Path -LiteralPath $db -PathType Leaf)) { Fail "database not found: $Db" }
-    $sourceHash = (Get-FileHash -LiteralPath $db -Algorithm SHA256).Hash
+    $Database = Get-FullPath $Database
+    if (-not (Test-Path -LiteralPath $Database -PathType Leaf)) { Fail "database not found: $Database" }
+    $sourceHash = (Get-FileHash -LiteralPath $Database -Algorithm SHA256).Hash
     if ($sourceHash -ne $v7Sha256) {
         Fail "database is not the expected cards-ru-v7.db (sha256 $sourceHash, expected $v7Sha256)"
     }
@@ -91,7 +91,7 @@ try {
 
     if (-not $WithoutDatabase) {
         $copy = Join-Path $bundle 'cards.db'
-        Copy-Item -LiteralPath $db -Destination $copy
+        Copy-Item -LiteralPath $Database -Destination $copy
 
         # Audit the exact database placed into the folder before publishing it.
         & (Join-Path $release 'builder.exe') audit $copy
