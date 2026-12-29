@@ -16,6 +16,8 @@ pub struct Audit {
     build_date: String,
     inventory: usize,
     tokens: usize,
+    // Tokens Arena names no type for: not imported, so not a missing translation.
+    untyped_tokens: usize,
     with_rules: usize,
     translated: BTreeMap<String, usize>,
     missing: BTreeMap<String, usize>,
@@ -39,7 +41,12 @@ impl fmt::Display for Audit {
         writeln!(f, "source date: {}", self.source_date)?;
         writeln!(f, "build date: {}", self.build_date)?;
         writeln!(f, "inventory: {}", self.inventory)?;
-        writeln!(f, "tokens (out of scope): {}", self.tokens)?;
+        writeln!(f, "tokens: {}", self.tokens)?;
+        writeln!(
+            f,
+            "tokens without a type, not imported: {}",
+            self.untyped_tokens
+        )?;
         writeln!(f, "cards with rules: {}", self.with_rules)?;
         writeln!(f, "ru rules: {translated}/{}", self.with_rules)?;
         for (source, count) in &self.translated {
@@ -117,8 +124,9 @@ pub fn audit(path: &Path) -> Result<Audit, Error> {
         if imported != cards.contains(&grp_id) {
             return Err(format!("grpId {grp_id}: status {status} disagrees with cards").into());
         }
-        if token {
-            audit.tokens += 1;
+        audit.tokens += usize::from(token);
+        if status == "token_missing_type" {
+            audit.untyped_tokens += 1;
             continue;
         }
         audit.flavors += usize::from(has_flavor);

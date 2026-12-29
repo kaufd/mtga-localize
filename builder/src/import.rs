@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::fs::File;
 use std::io::BufReader;
@@ -61,7 +61,12 @@ struct Row {
     digital: bool,
     rebalanced: bool,
     draft_order: i64,
+    // Frame and the rest of the mulligan order key; None without Arena's land or cost order.
+    hand: Option<(Option<i64>, RankKey)>,
 }
+
+// Not a land, mana value and title: Arena's mulligan order after the frame, ascending.
+type RankKey = (bool, i64, String);
 
 struct Card {
     name: String,
@@ -138,7 +143,9 @@ pub fn import(source: &Path, db: &Path, scryfall: Option<&Path>) -> Result<Repor
              DigitalReleaseSet, CollectorNumber, OldSchoolManaText, Power, Toughness, AbilityIds,
              LinkedFaceGrpIds, IsToken, IsPrimaryCard, IsDigitalOnly, IsRebalanced,
              ROW_NUMBER() OVER (ORDER BY Order_MythicToCommon, Order_LandLast, Order_ColorOrder,
-             Order_CreaturesFirst, Order_CMCWithXLast, Order_Title, GrpId)
+             Order_CreaturesFirst, Order_CMCWithXLast, Order_Title, GrpId),
+             Order_LandLast, FrameColors, Colors, Order_CMCWithXLast,
+             (SELECT Loc FROM Localizations_enUS WHERE LocId = TitleId AND Formatted = 1)
              FROM Cards ORDER BY GrpId",
         )?
         .query_map([], |row| {
@@ -161,9 +168,24 @@ pub fn import(source: &Path, db: &Path, scryfall: Option<&Path>) -> Result<Repor
                 digital: row.get(15)?,
                 rebalanced: row.get(16)?,
                 draft_order: row.get(17)?,
+                hand: hand_key(
+                    row.get(18)?,
+                    &row.get::<_, String>(19)?,
+                    &row.get::<_, String>(20)?,
+                    row.get(21)?,
+                    row.get(22)?,
+                ),
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
+    // Dense rank: cards with an equal key share it.
+    let hand_ranks: HashMap<&RankKey, i64> = rows
+        .iter()
+        .filter_map(|row| row.hand.as_ref().map(|(_, key)| key))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .zip(1..)
+        .collect();
     // The audit compares raw_inventory with this count to detect lost rows.
     tx.execute(
         "INSERT INTO metadata (key, value) VALUES ('inventory_size', ?1)",
@@ -274,8 +296,9 @@ pub fn import(source: &Path, db: &Path, scryfall: Option<&Path>) -> Result<Repor
         };
         tx.execute(
             "INSERT INTO cards (grp_id, version, face, rules_revision, original_name,
-             original_type_line, original_rules, cost, characteristics, draft_order)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+             original_type_line, original_rules, cost, characteristics, draft_order, hand_frame,
+             hand_rank)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 row.grp_id,
                 version,
@@ -286,7 +309,9 @@ pub fn import(source: &Path, db: &Path, scryfall: Option<&Path>) -> Result<Repor
                 card.rules,
                 card.cost,
                 card.characteristics,
-                row.draft_order
+                row.draft_order,
+                row.hand.as_ref().and_then(|(frame, _)| *frame),
+                row.hand.as_ref().map(|(_, key)| hand_ranks[key])
             ],
         )?;
         let card_id = tx.last_insert_rowid();
@@ -314,17 +339,44 @@ pub fn import(source: &Path, db: &Path, scryfall: Option<&Path>) -> Result<Repor
     Ok(report)
 }
 
+// Arena's mulligan order compares lands first, then the frame colour, the mana value with X as
+// zero and the lowercase title with its markup. The frame is the first number of FrameColors,
+// 0 colourless, 1-5 WUBRG, 7 artifact, plus 10 for a non-land; None when FrameColors is blank.
+fn hand_key(
+    land: Option<i64>,
+    frame: &str,
+    colors: &str,
+    cost: Option<i64>,
+    title: Option<String>,
+) -> Option<(Option<i64>, RankKey)> {
+    let not_land = land? == 0;
+    let numbers = |text: &str| -> Vec<i64> {
+        text.split(',')
+            .filter_map(|number| number.trim().parse().ok())
+            .collect()
+    };
+    // A five-colour frame stands for the card's own lowest colour when it has one.
+    let frame = match (frame, numbers(colors).into_iter().min()) {
+        ("1,2,3,4,5", Some(lowest)) => Some(lowest),
+        _ => numbers(frame).first().copied(),
+    };
+    let frame = frame.map(|frame| frame + 10 * i64::from(not_land));
+    // Order_CMCWithXLast adds 1000 for an X in the cost.
+    Some((frame, (not_land, cost? % 1000, title?.to_lowercase())))
+}
+
 fn candidate(
     row: &Row,
     text: &mut impl FnMut(i64, u8) -> Result<Option<String>, Error>,
 ) -> Result<Result<Card, &'static str>, Error> {
-    if row.token {
-        return Ok(Err("token"));
-    }
     if row.title_id == 0 || row.type_id == 0 {
         return Ok(Err("missing_title_or_type"));
     }
-    let (Some(name), Some(mut type_line)) = (text(row.title_id, 1)?, text(row.type_id, 1)?) else {
+    let (title, type_text) = (text(row.title_id, 1)?, text(row.type_id, 1)?);
+    if row.token && type_text.is_none() {
+        return Ok(Err("token_missing_type"));
+    }
+    let (Some(name), Some(mut type_line)) = (title, type_text) else {
         return Ok(Err("missing_text"));
     };
     let name = normalize::title(&name);

@@ -96,7 +96,7 @@ fn missing_localization_with_rules_blocks_even_with_all_imported_translated() {
     let source = source_db(&dir, false);
     let db = dir.join("catalog.db");
     import(&source, &db);
-    assert_eq!(accept_all_ru(&db), 5);
+    assert_eq!(accept_all_ru(&db), 6);
     assert_ne!(audit_code(&db), 0);
 }
 
@@ -118,7 +118,7 @@ fn english_copy_under_ru_is_rejected() {
             [],
         )
         .unwrap();
-    assert_eq!(copied, 6);
+    assert_eq!(copied, 7);
     drop(conn);
     assert_ne!(audit_code(&db), 0);
 }
@@ -129,7 +129,7 @@ fn audit_requires_complete_accepted_current_ru_rules() {
     let source = source_db(&dir, true);
     let db = dir.join("catalog.db");
     import(&source, &db);
-    assert_eq!(accept_all_ru(&db), 6);
+    assert_eq!(accept_all_ru(&db), 7);
 
     // Accepted main blocks only: there are no Russian flavor translations.
     assert_eq!(audit_code(&db), 0);
@@ -178,4 +178,57 @@ fn audit_requires_complete_accepted_current_ru_rules() {
     conn.execute("DELETE FROM raw_inventory", []).unwrap();
     drop(conn);
     assert_ne!(audit_code(&db), 0);
+}
+
+#[test]
+fn token_with_rules_is_part_of_coverage_and_counted_separately() {
+    let dir = temp_dir();
+    let source = source_db(&dir, true);
+    let conn = Connection::open(&source).unwrap();
+    conn.execute(
+        "UPDATE Cards SET AbilityIds = '606:1101' WHERE GrpId = 900006",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    let db = dir.join("catalog.db");
+    import(&source, &db);
+    assert_eq!(accept_all_ru(&db), 7);
+
+    let output = Command::new(env!("CARGO_BIN_EXE_builder"))
+        .arg("audit")
+        .arg(&db)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let report = String::from_utf8_lossy(&output.stdout);
+    assert!(report.contains("tokens: 1"), "{report}");
+    assert!(report.contains("cards with rules: 7"), "{report}");
+
+    let conn = Connection::open(&db).unwrap();
+    conn.execute(
+        "DELETE FROM card_translations
+         WHERE card_id = (SELECT id FROM cards WHERE grp_id = 900006) AND lang = 'ru'",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    assert_ne!(audit_code(&db), 0);
+}
+
+#[test]
+fn token_without_a_type_does_not_block_the_release() {
+    let dir = temp_dir();
+    let source = source_db(&dir, true);
+    let conn = Connection::open(&source).unwrap();
+    conn.execute_batch(
+        "UPDATE Cards SET TypeTextId = 9999, AbilityIds = '606:1101' WHERE IsToken = 1",
+    )
+    .unwrap();
+    drop(conn);
+    let db = dir.join("cards.db");
+    import(&source, &db);
+    accept_all_ru(&db);
+    assert_eq!(audit_code(&db), 0);
+    fs::remove_dir_all(dir).unwrap();
 }

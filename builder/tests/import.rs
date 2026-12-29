@@ -40,7 +40,12 @@ fn imports_fixture_and_preserves_inventory() {
                 Order_CreaturesFirst = 0, Order_CMCWithXLast = 0, Order_Title = 'a';
              UPDATE Cards SET Order_MythicToCommon = 0 WHERE GrpId = 900005;
              UPDATE Cards SET Order_CreaturesFirst = 1 WHERE GrpId = 900001;
-             UPDATE Cards SET Order_Title = 'b' WHERE GrpId = 900003;",
+             UPDATE Cards SET Order_Title = 'b' WHERE GrpId = 900003;
+             UPDATE Cards SET Order_MythicToCommon = 2, Order_LandLast = NULL,
+                 Order_CMCWithXLast = NULL WHERE GrpId = 900006;
+             INSERT INTO Cards
+                (GrpId, TitleId, TypeTextId, ExpansionCode, IsToken, CollectorNumber)
+             VALUES (900008, 1001, 9999, 'tfix', 1, '2');",
         )
         .unwrap();
     drop(source);
@@ -67,7 +72,7 @@ fn imports_fixture_and_preserves_inventory() {
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(schema_version, "3");
+    assert_eq!(schema_version, "4");
     let order: Vec<i64> = conn
         .prepare("SELECT grp_id FROM cards ORDER BY draft_order")
         .unwrap()
@@ -75,7 +80,7 @@ fn imports_fixture_and_preserves_inventory() {
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
-    assert_eq!(order, vec![900005, 900004, 900003, 900001]);
+    assert_eq!(order, vec![900005, 900004, 900003, 900001, 900006]);
 
     let mut statuses = BTreeMap::new();
     let mut stmt = conn
@@ -88,7 +93,7 @@ fn imports_fixture_and_preserves_inventory() {
         .unwrap();
     assert_eq!(
         payloads.len(),
-        7,
+        8,
         "every Arena row must stay in raw_inventory"
     );
     for payload in payloads {
@@ -98,20 +103,22 @@ fn imports_fixture_and_preserves_inventory() {
     }
     assert_eq!(
         statuses.keys().copied().collect::<Vec<_>>(),
-        vec![900001, 900002, 900003, 900004, 900005, 900006, 900007]
+        vec![
+            900001, 900002, 900003, 900004, 900005, 900006, 900007, 900008
+        ]
     );
-    for imported in [900001, 900003, 900004, 900005] {
+    for imported in [900001, 900003, 900004, 900005, 900006] {
         assert_eq!(statuses[&imported], "imported", "grpId {imported}");
     }
     assert_ne!(statuses[&900002], "imported");
-    assert_eq!(statuses[&900006], "token");
+    assert_eq!(statuses[&900008], "token_missing_type");
     assert_ne!(statuses[&900007], "imported");
 
     let mut cards = BTreeMap::new();
     let mut stmt = conn
         .prepare(
             "SELECT grp_id, version, face, original_name, original_type_line,
-                    original_rules, characteristics, rules_revision
+                    original_rules, characteristics, rules_revision, hand_frame, hand_rank
              FROM cards ORDER BY grp_id",
         )
         .unwrap();
@@ -127,6 +134,8 @@ fn imports_fixture_and_preserves_inventory() {
                     row.get::<_, String>(5)?,
                     row.get::<_, String>(6)?,
                     row.get::<_, String>(7)?,
+                    row.get::<_, Option<i64>>(8)?,
+                    row.get::<_, Option<i64>>(9)?,
                 ),
             ))
         })
@@ -138,7 +147,7 @@ fn imports_fixture_and_preserves_inventory() {
     }
     assert_eq!(
         cards.keys().copied().collect::<Vec<_>>(),
-        vec![900001, 900003, 900004, 900005]
+        vec![900001, 900003, 900004, 900005, 900006]
     );
 
     let archive = &cards[&900001];
@@ -166,15 +175,25 @@ fn imports_fixture_and_preserves_inventory() {
     assert_eq!(back.3, "Creature — Spirit");
     assert_eq!(back.4, "Back side rules.");
     assert_eq!(back.5, "3/1");
+    let token = &cards[&900006];
+    assert_eq!(token.2, "Fixture Token");
+    assert_eq!(token.3, "Token Creature — Construct");
+    assert_eq!(token.4, "");
+    assert_eq!(token.5, "1/1");
+    assert_eq!(token.7, None);
+    assert_eq!(token.8, None);
 
     assert!(
         !cards.contains_key(&900002),
         "conflicting edition must not be imported"
     );
-    assert!(!cards.contains_key(&900006), "token must be excluded");
     assert!(
         !cards.contains_key(&900007),
         "missing localization must be excluded"
+    );
+    assert!(
+        !cards.contains_key(&900008),
+        "token without type must be excluded"
     );
 
     let editions: Vec<(i64, String, String, Option<String>)> = conn
@@ -202,6 +221,7 @@ fn imports_fixture_and_preserves_inventory() {
             (900003, "fixd".to_owned(), "fixd-3".to_owned(), None),
             (900004, "fix".to_owned(), "fix-4".to_owned(), None),
             (900005, "fix".to_owned(), "fix-4".to_owned(), None),
+            (900006, "tfix".to_owned(), "tfix-1".to_owned(), None),
         ]
     );
 }
@@ -340,4 +360,88 @@ fn strips_arena_markup_and_ability_level_lines() {
         rules,
         "{3}{W}: Level 2\n12+ — 3/5\n2+\nLEVEL 3-7 — 4/4\nLEVEL 8+"
     );
+}
+
+#[test]
+fn keys_hand_order_by_frame_cost_and_title() {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir =
+        std::env::temp_dir().join(format!("mtga-builder-hand-{}-{nanos}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let source_path = dir.join("arena.db");
+    let db_path = dir.join("catalog.db");
+    let source = Connection::open(&source_path).unwrap();
+    source
+        .execute_batch(include_str!("../../fixtures/arena.sql"))
+        .unwrap();
+    // FrameColors: 0 colourless, 1-5 WUBRG, 7 artifact. Order_CMCWithXLast adds 1000 for an X.
+    source
+        .execute_batch(
+            "INSERT INTO Localizations_enUS VALUES
+                (4001, 1, 'Apple'), (4002, 1, 'Banana'),
+                (4003, 1, '<nobr>Zed-Kin</nobr>'), (4004, 1, 'apple');
+             INSERT INTO Cards
+                (GrpId, TitleId, TypeTextId, ExpansionCode, FrameColors, Colors,
+                 Order_LandLast, Order_CMCWithXLast)
+             VALUES
+                (910001, 4001, 1002, 'fix', '0', '', 0, 2),
+                (910002, 4001, 1002, 'fix', '1', '1', 0, 2),
+                (910003, 4001, 1002, 'fix', '5', '5', 0, 2),
+                (910004, 4001, 1002, 'fix', '7', '', 0, 2),
+                (910005, 4001, 1002, 'fix', '4,5,1', '4,5,1', 0, 2),
+                (910006, 4001, 1002, 'fix', '1,2,3,4,5', '2,3,4', 0, 2),
+                (910007, 4001, 1002, 'fix', '5', '5', 1, 0),
+                (910008, 4002, 1002, 'fix', '2', '2', 0, 1000),
+                (910009, 4001, 1002, 'fix', '2', '2', 0, 1),
+                (910010, 4003, 1002, 'fix', '2', '2', 0, 1),
+                (910011, 4004, 1002, 'fix', '', '', 0, 1),
+                (910012, 4001, 1002, 'fix', '2', '2', NULL, 1),
+                (910013, 4001, 1002, 'fix', '2', '2', 0, NULL);",
+        )
+        .unwrap();
+    drop(source);
+
+    let output = Command::new(env!("CARGO_BIN_EXE_builder"))
+        .arg("import")
+        .arg(&source_path)
+        .arg(&db_path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "builder import failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let conn = Connection::open(&db_path).unwrap();
+    let keys: BTreeMap<i64, (Option<i64>, Option<i64>)> = conn
+        .prepare("SELECT grp_id, hand_frame, hand_rank FROM cards WHERE grp_id >= 910001")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let frame = |grp_id: i64| keys[&grp_id].0.unwrap();
+    let rank = |grp_id: i64| keys[&grp_id].1.unwrap();
+    // A colourless frame comes before white, an artifact after green.
+    assert!(frame(910001) < frame(910002));
+    assert!(frame(910003) < frame(910004));
+    // The first colour of the frame counts; a five-colour frame takes the card's lowest colour.
+    assert_eq!(frame(910005), 14);
+    assert_eq!(frame(910006), 12);
+    // A land with a green frame comes before a non-land with a colourless one.
+    assert!(frame(910007) < frame(910001));
+    assert!(rank(910007) < rank(910009));
+    // X counts as zero, so a cost of X comes before 1 whatever the title.
+    assert!(rank(910008) < rank(910009));
+    // The title keeps its markup and ignores case: `<nobr>` sorts before letters.
+    assert!(rank(910010) < rank(910009));
+    assert_eq!(rank(910011), rank(910009));
+    // A blank frame has no frame but still a rank; a missing order has no rank.
+    assert_eq!(keys[&910011].0, None);
+    assert_eq!(keys[&910012].1, None);
+    assert_eq!(keys[&910013].1, None);
 }

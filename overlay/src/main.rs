@@ -1,3 +1,6 @@
+// No console window next to Arena.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod mana;
 mod menu;
 
@@ -9,15 +12,19 @@ use gpui::{
 };
 use mana::Glyph;
 use menu::{Menu, Pick};
-use objc2::{rc::Retained, runtime::AnyObject};
+#[cfg(target_os = "macos")]
+use overlay::macos as platform;
+#[cfg(target_os = "windows")]
+use overlay::windows as platform;
 use overlay::{
-    Rect, Size,
+    Rect, Sample, Size,
     app::App,
     draft,
-    macos::{self, Platform},
+    mulligan::{self, Press},
     place,
     settings::Settings,
 };
+use platform::{Native, Platform};
 use std::{
     fs::File,
     io::{ErrorKind, Read},
@@ -40,10 +47,17 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         Lang::En => include_str!("../resources/en.ftl"),
         Lang::Ru => include_str!("../resources/ru.ftl"),
     };
-    file.lines()
-        .find_map(|line| line.strip_prefix(key)?.trim_start().strip_prefix('='))
-        .map(str::trim)
-        .unwrap_or("")
+    let find = |key: &str| {
+        file.lines()
+            .find_map(|line| line.strip_prefix(key)?.trim_start().strip_prefix('='))
+            .map(str::trim)
+    };
+    // A Windows wording, where the keys, paths or packaging differ from macOS.
+    #[cfg(target_os = "windows")]
+    if let Some(text) = find(&format!("{key}-windows")) {
+        return text;
+    }
+    find(key).unwrap_or("")
 }
 
 fn label(ui: Lang, kind: &str, source: &str) -> String {
@@ -274,9 +288,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(path) => PathBuf::from(path),
         None => bundled_db()?,
     };
-    let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME unavailable")?);
-    let log = home.join("Library/Logs/Wizards Of The Coast/MTGA/Player.log");
-    let config = home.join("Library/Application Support/MTGA Overlay/settings.conf");
+    let (log, config) = locations()?;
+    #[cfg(target_os = "windows")]
+    platform::dpi_aware();
+    // How long the start bubble under the menu bar icon stays.
+    const BUBBLE: Duration = Duration::from_secs(6);
     Application::new().run(move |cx| {
         let mut settings = Settings::load(&config, &menu::locale());
         let menu = Menu::new();
@@ -303,23 +319,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let platform = Platform::new();
         cx.spawn(async move |cx| {
             let mut menu_state = None;
+            let mut announced = false;
+            let mut bubble: Option<(menu::Bubble, Instant)> = None;
             let mut arena = false;
             let mut arena_checked: Option<Instant> = None;
             let mut log_error: Option<ErrorKind> = None;
             let mut last: Option<Rect> = None;
-            let _activity = macos::latency_critical();
+            let _activity = platform::latency_critical();
             let mut fast = false;
             let mut accounts = Accounts::default();
-            // Arena window and draft layout, read at most once a second while a pack is open.
+            // Arena window, and the draft layout while a pack is open, read at most once a second
+            // while a pack or a mulligan fan is open.
             let mut drafting = false;
-            let mut grid: Option<(Rect, i64)> = None;
-            let mut grid_checked: Option<Instant> = None;
+            let mut fanned = false;
+            let mut arena_window: Option<Rect> = None;
+            let mut draft_layout: Option<i64> = None;
+            let mut window_checked: Option<Instant> = None;
+            let mut clicks: Option<u32> = None;
+            let mut previous: Option<Sample> = None;
+            // Full-screen Arena window of a press on View Battlefield or View Browser held down now.
+            let mut press: Option<Rect> = None;
+            // Here and not in `start`: the style change resizes the window, and GPUI delivers the
+            // resize only while the app is not borrowed.
+            #[cfg(target_os = "windows")]
+            if let Some((_, _, native)) = &hint {
+                platform::configure(native);
+            }
             loop {
                 // Fast polling only while Arena is focused, so release and focus loss hide at once.
                 Timer::after(Duration::from_millis(if fast { 12 } else { 250 })).await;
-                // AppKit objects autoreleased by this pass are freed here, not by whatever pool
-                // the dispatch queue happens to drain.
-                let quit = objc2::rc::autoreleasepool(|_| {
+                let quit = platform::pass(|| {
                     if arena_checked.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
                         arena = menu::arena_running();
                         arena_checked = Some(Instant::now());
@@ -349,23 +378,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if let Some((handle, events, native)) = &hint {
                         let sample = platform.sample().ok();
                         fast = sample.is_some_and(|s| s.arena_focused);
-                        if !drafting {
-                            grid = None;
-                            grid_checked = None;
-                        } else if grid_checked
+                        if !drafting && !fanned {
+                            arena_window = None;
+                            draft_layout = None;
+                            window_checked = None;
+                        } else if window_checked
                             .is_none_or(|at| at.elapsed() >= Duration::from_secs(1))
                         {
-                            grid = macos::arena_pid().and_then(macos::arena_window).and_then(
-                                |window| {
-                                    accounts
-                                        .current
-                                        .as_deref()
-                                        .and_then(macos::column_view)
-                                        .map(|layout| (window, layout))
-                                },
-                            );
-                            grid_checked = Some(Instant::now());
+                            arena_window = platform::arena_frame();
+                            draft_layout = accounts
+                                .current
+                                .as_deref()
+                                .filter(|_| drafting)
+                                .and_then(platform::column_view);
+                            window_checked = Some(Instant::now());
                         }
+                        let presses = sample
+                            .zip(clicks)
+                            .map_or(0, |(s, count)| s.clicks.wrapping_sub(count));
+                        clicks = sample.map(|s| s.clicks).or(clicks);
+                        let before = std::mem::replace(&mut previous, sample);
                         let inputs = handle.update(cx, |view, _, _| {
                             if let Some(Pick::Card(lang)) = pick {
                                 view.app.dispatch(Input::Lang(lang));
@@ -375,6 +407,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 sample.is_some_and(|s| s.arena_focused),
                                 sample.is_some_and(|s| s.option),
                             );
+                            // Windows are listed only for a press while a mulligan screen is open
+                            // or folded; any other press is a plain click at once.
+                            let click = mulligan::press(
+                                &mut press,
+                                view.app.mulligan(),
+                                before,
+                                sample,
+                                presses,
+                                || platform::arena_frame().filter(|&w| platform::fills_display(w)),
+                            );
+                            // Before the log events, so a request written after the click opens a new fan.
+                            if let Some(press) = click {
+                                // Only presses during a mulligan screen carry a reason.
+                                if view.app.metrics.is_some() {
+                                    match press {
+                                        Press::Toggle => eprintln!("diag press: toggle"),
+                                        Press::Click(Some(doubt)) => {
+                                            eprintln!("diag press: {doubt}")
+                                        }
+                                        Press::Click(None) => (),
+                                    }
+                                }
+                                view.app.click(press == Press::Toggle);
+                            }
                             for (at, item) in events.try_iter() {
                                 match item {
                                     Ok(event) => {
@@ -389,11 +445,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 }
                             }
                             let pack = view.app.pack_len();
+                            let fan = view.app.fan();
                             drafting = pack > 0;
+                            // A fan that can no longer be laid out closes like a click, so the
+                            // card from its last cell does not stay shown. Not after a click of this
+                            // pass: it closed the fan already and may have folded it.
+                            if fanned && fan.is_none() && click.is_none() {
+                                view.app.click(false);
+                            }
+                            fanned = fan.is_some();
                             if drafting {
-                                let cell = sample.zip(grid).and_then(|(s, (window, layout))| {
-                                    draft::cell(window, layout, pack, s.cursor)
-                                });
+                                let cell = sample.zip(arena_window.zip(draft_layout)).and_then(
+                                    |(s, (window, layout))| {
+                                        draft::cell(window, layout, pack, s.cursor)
+                                    },
+                                );
+                                view.app.cell(cell);
+                            } else if let Some((fan, cards)) = fan {
+                                let cell = sample
+                                    .zip(arena_window)
+                                    .and_then(|(s, window)| mulligan::card(window, fan, s.cursor))
+                                    .map(|index| cards[index]);
                                 view.app.cell(cell);
                             }
                             view.app.tick(Instant::now());
@@ -413,7 +485,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         };
                         // Hide before layout: hiding must not wait for text shaping or a redraw.
                         if hide {
-                            macos::hide(native);
+                            platform::hide(native);
                         }
                         let hidden_at = Instant::now();
                         let tick = handle.update(cx, |view, window, cx| {
@@ -452,7 +524,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             return true;
                         };
                         if hide {
-                            macos::hide(native);
+                            platform::hide(native);
                         }
                         // The size changes only with the layout: while hidden, or in a swap. A resize
                         // draws inside GPUI's `displayLayer:`; a plain move goes after the drawing, so
@@ -461,16 +533,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             last.is_none_or(|l| (t.width, t.height) != (l.width, l.height))
                         });
                         if redraw && !resize {
-                            macos::display(native);
+                            platform::display(native);
                         }
                         if let Some(bounds) = target
                             && Some(bounds) != last
                         {
-                            macos::position(native, bounds);
+                            platform::position(native, bounds);
                             last = Some(bounds);
                         }
                         if reveal {
-                            macos::show(native);
+                            platform::show(native);
                             let at = Instant::now();
                             let _ = handle.update(cx, |view, _, _| {
                                 view.visible = true;
@@ -481,7 +553,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         if redraw && resize {
                             // Usually drawn by the resize already.
-                            macos::display(native);
+                            platform::display(native);
                         }
                         if swap {
                             let drawn = handle.update(cx, |view, _, _| {
@@ -489,7 +561,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 view.visible
                             });
                             if drawn.unwrap_or(false) {
-                                macos::flush();
+                                platform::flush();
                                 let at = Instant::now();
                                 let _ = handle.update(cx, |view, _, _| {
                                     if let Some(metrics) = &mut view.app.metrics {
@@ -497,7 +569,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     }
                                 });
                             } else {
-                                macos::hide(native);
+                                platform::hide(native);
                             }
                         }
                     }
@@ -515,6 +587,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         menu.update(alert, status, settings);
                         menu_state = Some((status, settings));
                     }
+                    // Not over a running game: its full screen hides the menu bar.
+                    if !announced && !arena {
+                        let text = format!(
+                            "{}\n{}",
+                            tr(settings.ui, "started"),
+                            tr(settings.ui, status[0])
+                        );
+                        bubble = Some((menu.announce(&text), Instant::now()));
+                    }
+                    announced = true;
+                    if bubble
+                        .as_ref()
+                        .is_some_and(|(_, at)| at.elapsed() >= BUBBLE)
+                    {
+                        bubble = None;
+                    }
                     false
                 });
                 if quit {
@@ -527,6 +615,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
 fn bundled_db() -> Result<PathBuf, Box<dyn std::error::Error>> {
     Ok(std::env::current_exe()?
         .parent()
@@ -534,7 +623,34 @@ fn bundled_db() -> Result<PathBuf, Box<dyn std::error::Error>> {
         .join("../Resources/cards.db"))
 }
 
-// Opens the always-ordered-in hint window, hidden by opacity, and starts reading Player.log.
+#[cfg(target_os = "windows")]
+fn bundled_db() -> Result<PathBuf, Box<dyn std::error::Error>> {
+    Ok(overlay::windows::bundled_db(&std::env::current_exe()?)
+        .ok_or("executable directory unavailable")?)
+}
+
+// Player.log and the settings file.
+#[cfg(target_os = "macos")]
+fn locations() -> Result<(PathBuf, PathBuf), Box<dyn std::error::Error>> {
+    let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME unavailable")?);
+    Ok((
+        home.join("Library/Logs/Wizards Of The Coast/MTGA/Player.log"),
+        home.join("Library/Application Support/MTGA Overlay/settings.conf"),
+    ))
+}
+
+#[cfg(target_os = "windows")]
+fn locations() -> Result<(PathBuf, PathBuf), Box<dyn std::error::Error>> {
+    let profile = std::env::var_os("USERPROFILE").ok_or("USERPROFILE unavailable")?;
+    let appdata = std::env::var_os("APPDATA").ok_or("APPDATA unavailable")?;
+    Ok(overlay::windows::locations(
+        profile.as_ref(),
+        appdata.as_ref(),
+    ))
+}
+
+// Opens the hint window, hidden by opacity on macOS and kept hidden on Windows, and starts reading
+// Player.log.
 fn start(
     cx: &mut gpui::App,
     app: App,
@@ -543,7 +659,7 @@ fn start(
 ) -> (
     gpui::WindowHandle<Hint>,
     mpsc::Receiver<(Instant, Result<Event, ErrorKind>)>,
-    Retained<AnyObject>,
+    Native,
 ) {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
@@ -596,9 +712,19 @@ fn start(
         .open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                #[cfg(target_os = "macos")]
                 titlebar: None,
+                // A frame GPUI leaves to Windows, removed by `configure`; GPUI's own frameless mode
+                // keeps borders inside the window. Shown later by `show`, which never activates:
+                // GPUI shows a window by placement and can take the focus from Arena.
+                #[cfg(target_os = "windows")]
+                titlebar: Some(gpui::TitlebarOptions {
+                    title: None,
+                    appears_transparent: false,
+                    traffic_light_position: None,
+                }),
                 focus: false,
-                show: true,
+                show: cfg!(target_os = "macos"),
                 kind: gpui::WindowKind::PopUp,
                 is_movable: false,
                 is_resizable: false,
@@ -606,8 +732,9 @@ fn start(
                 window_background: gpui::WindowBackgroundAppearance::Transparent,
                 ..Default::default()
             },
-            |window, cx| {
-                macos::configure(window);
+            |_window, cx| {
+                #[cfg(target_os = "macos")]
+                platform::configure(_window);
                 cx.new(|_| Hint {
                     app,
                     ui,
@@ -621,11 +748,11 @@ fn start(
         )
         .expect("overlay window");
     let native = handle
-        .update(cx, |_, window, _| macos::native(window))
+        .update(cx, |_, window, _| platform::native(window))
         .ok()
         .flatten()
         .expect("native overlay window");
-    macos::hide(&native);
+    platform::hide(&native);
     (handle, rx, native)
 }
 
@@ -659,5 +786,28 @@ mod tests {
         assert!(texts.iter().all(|t| !t.contains("{1}{U}") && t != "2/3"));
         // Without the registered font the rules keep their original tokens.
         assert!(texts.contains(&"{T}: цель получает +1/+1.".to_string()));
+    }
+
+    #[test]
+    fn windows_wording_replaces_only_its_platform() {
+        let expected = if cfg!(target_os = "windows") {
+            "Ready · hold Alt over a card"
+        } else {
+            "Ready · hold Option over a card"
+        };
+        assert_eq!(tr(Lang::En, "status-ready"), expected);
+        let keys = [
+            "started",
+            "status-ready",
+            "log-path",
+            "status-db-missing",
+            "status-db-damaged",
+        ];
+        for lang in [Lang::En, Lang::Ru] {
+            for key in keys {
+                assert!(!tr(lang, key).is_empty(), "{key}");
+                assert!(!tr(lang, &format!("{key}-windows")).is_empty(), "{key}");
+            }
+        }
     }
 }

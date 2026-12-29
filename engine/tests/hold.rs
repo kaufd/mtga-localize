@@ -265,3 +265,167 @@ fn empty_hover_pause() {
     );
     assert_eq!(removed, vec![Command::Hide]);
 }
+
+#[test]
+fn cost_choice_card_waits_for_the_hover_pause() {
+    let ms = Duration::from_millis;
+    let t = Instant::now();
+    let mut hold = Hold::new(Lang::Ru);
+    hold.update(Input::Focus(true));
+    hold.update(Input::Option(true));
+    let full = json!({
+        "zones": [{"zoneId": 1, "type": "ZoneType_Stack"}, {"zoneId": 2, "type": "ZoneType_Battlefield"}],
+        "gameObjects": [
+            {"instanceId": 10, "grpId": 1000, "zoneId": 1, "type": "GameObjectType_Card", "visibility": "Visibility_Public"},
+            {"instanceId": 1, "grpId": 100, "zoneId": 2, "type": "GameObjectType_Card", "visibility": "Visibility_Public"},
+            {"instanceId": 2, "grpId": 200, "zoneId": 2, "type": "GameObjectType_Card", "visibility": "Visibility_Public"}
+        ]
+    });
+    hold.event_at(Event::Full(full, Some(1)), t);
+    let casting = card(10, 1000);
+    assert_eq!(
+        lookup_ticket(hold.event_at(Event::Casting(10), t)).card,
+        casting
+    );
+
+    // Moving from one card to the next within the pause never falls back to the casting card.
+    assert_eq!(
+        lookup_ticket(hold.event_at(Event::Hover(Some(1)), t)).card,
+        card(1, 100)
+    );
+    assert!(hold.event_at(Event::Hover(None), t + ms(10)).is_empty());
+    assert!(hold.update(Input::Tick(t + ms(100))).is_empty());
+    assert_eq!(
+        lookup_ticket(hold.event_at(Event::Hover(Some(2)), t + ms(120))).card,
+        card(2, 200)
+    );
+
+    // Once the pause after the last hover ends, the casting card is shown again.
+    assert!(hold.event_at(Event::Hover(None), t + ms(200)).is_empty());
+    assert_eq!(
+        lookup_ticket(hold.update(Input::Tick(t + ms(200) + PAUSE))).card,
+        casting
+    );
+}
+
+// Card 1 has two actions, card 2 has one; card `id` is hovered at `t` and its text is shown.
+fn hovered(id: u64, t: Instant) -> Hold {
+    let mut hold = Hold::new(Lang::Ru);
+    hold.update(Input::Focus(true));
+    hold.update(Input::Option(true));
+    hold.event_at(full(&[1, 2]), t);
+    hold.event_at(Event::Choices(vec![1]), t);
+    let ticket = lookup_ticket(hold.event_at(Event::Hover(Some(id)), t));
+    hold.update(Input::Reply {
+        ticket,
+        text: Some(text(Lang::Ru)),
+    });
+    hold
+}
+
+#[test]
+fn clicked_card_with_several_actions_stays_through_the_choice() {
+    let ms = Duration::from_millis;
+    let t = Instant::now();
+    // Hovers the card, clicks it and leaves it.
+    let clicked = |id: u64| {
+        let mut hold = hovered(id, t);
+        hold.update(Input::Click(false));
+        assert_eq!(hold.note(), (id == 1).then_some("choice bound"));
+        hold.event_at(Event::Hover(None), t + ms(10));
+        let after_pause = hold.update(Input::Tick(t + ms(10) + PAUSE));
+        (hold, after_pause)
+    };
+    assert_eq!(clicked(2).1, vec![Command::Hide]);
+
+    // The shown text stays without a flicker until the next click or game state.
+    let (mut hold, after_pause) = clicked(1);
+    assert!(after_pause.is_empty());
+    assert_eq!(hold.update(Input::Click(false)), vec![Command::Hide]);
+    assert_eq!(hold.note(), Some("choice dropped: click"));
+    let (mut hold, _) = clicked(1);
+    assert_eq!(
+        hold.event_at(Event::Diff(json!({})), t + ms(500)),
+        vec![Command::Hide]
+    );
+    assert_eq!(hold.note(), Some("choice dropped: state"));
+    let (mut hold, _) = clicked(1);
+    hold.event_at(full(&[1, 2]), t + ms(500));
+    assert_eq!(hold.note(), Some("choice dropped: state"));
+
+    // Another hovered card ends the choice too.
+    let (mut hold, _) = clicked(1);
+    let next = lookup_ticket(hold.event_at(Event::Hover(Some(2)), t + ms(500)));
+    assert_eq!(hold.note(), Some("choice dropped: other card"));
+    assert_eq!(next.card, card(2, 200));
+    hold.update(Input::Reply {
+        ticket: next,
+        text: Some(text(Lang::Ru)),
+    });
+    hold.event_at(Event::Hover(None), t + ms(600));
+    assert_eq!(
+        hold.update(Input::Tick(t + ms(600) + PAUSE)),
+        vec![Command::Hide]
+    );
+
+    // So does the same card hovered again, after Esc for one: shown by its hover, gone with it.
+    let (mut hold, _) = clicked(1);
+    assert!(hold.event_at(Event::Hover(Some(1)), t + ms(500)).is_empty());
+    assert_eq!(hold.note(), Some("choice dropped: same card"));
+    hold.event_at(Event::Hover(None), t + ms(600));
+    assert_eq!(
+        hold.update(Input::Tick(t + ms(600) + PAUSE)),
+        vec![Command::Hide]
+    );
+}
+
+#[test]
+fn missed_choice_notes_change_nothing_shown() {
+    let ms = Duration::from_millis;
+    let t = Instant::now();
+
+    // An empty hover before the click keeps nothing; the note says so, once.
+    let mut hold = hovered(1, t);
+    hold.event_at(Event::Hover(None), t + ms(10));
+    hold.update(Input::Click(false));
+    assert_eq!(hold.note(), Some("choice missed: empty hover first"));
+    assert_eq!(
+        hold.update(Input::Tick(t + ms(10) + PAUSE)),
+        vec![Command::Hide]
+    );
+    hold.update(Input::Click(false));
+    assert_eq!(hold.note(), None);
+
+    // A hover of the card that reaches the overlay right after the click keeps nothing either.
+    let mut hold = hovered(2, t);
+    hold.update(Input::Click(false));
+    assert_eq!(hold.note(), None);
+    lookup_ticket(hold.event_at(Event::Hover(Some(1)), t + ms(10)));
+    assert_eq!(hold.note(), Some("choice missed: hover after click"));
+    hold.event_at(Event::Hover(None), t + ms(20));
+    assert_eq!(
+        hold.update(Input::Tick(t + ms(20) + PAUSE)),
+        vec![Command::Hide]
+    );
+
+    // A new state or lost focus ends what the hover and the click said.
+    for boundary in [true, false] {
+        let mut hold = hovered(1, t);
+        hold.event_at(Event::Hover(None), t + ms(10));
+        if boundary {
+            hold.event_at(Event::Diff(json!({})), t + ms(20));
+            hold.event_at(Event::Choices(vec![1]), t + ms(20));
+        } else {
+            hold.update(Input::Focus(false));
+            hold.update(Input::Focus(true));
+        }
+        hold.update(Input::Click(false));
+        assert_eq!(hold.note(), None, "state {boundary}");
+    }
+    let mut hold = hovered(2, t);
+    hold.update(Input::Click(false));
+    hold.event_at(Event::Diff(json!({})), t + ms(20));
+    hold.event_at(Event::Choices(vec![1]), t + ms(20));
+    lookup_ticket(hold.event_at(Event::Hover(Some(1)), t + ms(30)));
+    assert_eq!(hold.note(), None);
+}

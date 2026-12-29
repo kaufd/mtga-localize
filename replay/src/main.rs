@@ -32,6 +32,9 @@ fn main() -> io::Result<()> {
                 Event::Pack(_) => "pack",
                 Event::Login(_) => "login",
                 Event::Account(..) => "account",
+                Event::Mulligan(_) => "mulligan",
+                Event::Casting(_) => "casting",
+                Event::Choices(_) => "choices",
                 Event::Hover(None) => "clear",
                 Event::Hover(Some(id)) => {
                     *counts.entry("hover".into()).or_default() += 1;

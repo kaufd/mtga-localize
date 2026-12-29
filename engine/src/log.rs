@@ -8,12 +8,25 @@ pub enum Event {
     Hover(Option<u64>),
     // Bot draft pack as grpIds in log order; empty when no pick is pending or the draft scene is left.
     Pack(Vec<u64>),
+    // Mulligan screen requested; follows the game state of the same record.
+    Mulligan(Fan),
+    // Cost or mode choice for the card being cast (Spree, kicker); follows the game state too.
+    Casting(u64),
+    // Cards with several actions to choose from; follows the game state too.
+    Choices(Vec<u64>),
     // Screen name from the login line, without the `#` tag.
     Login(String),
     // Account id and screen name from a match connection.
     Account(String, String),
     End,
     Reset,
+}
+
+// Mulligan screens: choosing to keep the hand and returning cards after a London mulligan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fan {
+    Keep,
+    Return,
 }
 
 // Account of the current session, kept only in memory. A login maps the screen name to an id seen
@@ -122,6 +135,17 @@ fn pack(payload: &Value) -> Vec<u64> {
         .unwrap_or_default()
 }
 
+fn choices(request: &Value) -> Vec<u64> {
+    let mut counts = HashMap::new();
+    for action in request["actions"].as_array().into_iter().flatten() {
+        if let Some(id) = action["instanceId"].as_u64() {
+            *counts.entry(id).or_insert(0) += 1;
+        }
+    }
+    counts.retain(|_, count| *count > 1);
+    counts.into_keys().collect()
+}
+
 fn decode(mut v: Value, out: &mut Vec<Event>) {
     // BotDraftDraftStatus and BotDraftDraftPick answer with the draft state as nested JSON.
     if v["CurrentModule"] == "BotDraft"
@@ -144,7 +168,26 @@ fn decode(mut v: Value, out: &mut Vec<Event>) {
         .pointer_mut("/greToClientEvent/greToClientMessages")
         .and_then(Value::as_array_mut)
     {
+        let mut screen = None;
         for m in messages {
+            match m["type"].as_str() {
+                Some("GREMessageType_MulliganReq") => screen = Some(Event::Mulligan(Fan::Keep)),
+                // Scry and other choices use GroupReq with another context.
+                Some("GREMessageType_GroupReq")
+                    if m["groupReq"]["context"] == "GroupingContext_LondonMulligan" =>
+                {
+                    screen = Some(Event::Mulligan(Fan::Return))
+                }
+                Some("GREMessageType_CastingTimeOptionsReq") => {
+                    screen = m["castingTimeOptionsReq"]["castingTimeOptionReq"][0]["affectedId"]
+                        .as_u64()
+                        .map(Event::Casting)
+                }
+                Some("GREMessageType_ActionsAvailableReq") => {
+                    screen = Some(Event::Choices(choices(&m["actionsAvailableReq"])))
+                }
+                _ => (),
+            }
             let seat = m["systemSeatIds"][0].as_u64();
             let Some(state) = m.get_mut("gameStateMessage") else {
                 continue;
@@ -160,5 +203,6 @@ fn decode(mut v: Value, out: &mut Vec<Event>) {
                 out.push(Event::End)
             }
         }
+        out.extend(screen);
     }
 }

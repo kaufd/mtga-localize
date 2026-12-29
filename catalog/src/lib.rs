@@ -6,7 +6,7 @@ use engine::{CardRef, Flavor, Lang, Text};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
 pub const SCHEMA: &str = include_str!("../schema.sql");
-pub const SCHEMA_VERSION: &str = "3";
+pub const SCHEMA_VERSION: &str = "4";
 const SOURCES: [&str; 4] = ["manual", "official", "community", "ai"];
 
 #[derive(Debug)]
@@ -45,6 +45,14 @@ impl From<rusqlite::Error> for CatalogError {
     }
 }
 
+// Place of a card in Arena's mulligan order: by frame when both cards have different known frames,
+// otherwise by rank.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HandKey {
+    pub frame: Option<i64>,
+    pub rank: i64,
+}
+
 pub struct Catalog {
     conn: Connection,
 }
@@ -74,6 +82,23 @@ impl Catalog {
             .query_map([], |row| Ok((row.get::<_, i64>(0)? as u64, row.get(1)?)))?
             .collect::<Result<_, _>>()?;
         Ok(order)
+    }
+
+    // Mulligan order keys of every card that has one.
+    pub fn hand_keys(&self) -> Result<HashMap<u64, HandKey>, CatalogError> {
+        let mut rows = self.conn.prepare(
+            "SELECT grp_id, hand_frame, hand_rank FROM cards WHERE hand_rank IS NOT NULL",
+        )?;
+        let keys = rows
+            .query_map([], |row| {
+                let key = HandKey {
+                    frame: row.get(1)?,
+                    rank: row.get(2)?,
+                };
+                Ok((row.get::<_, i64>(0)? as u64, key))
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(keys)
     }
 
     pub fn lookup(&self, card: &CardRef, lang: Lang) -> Result<Option<Text>, CatalogError> {

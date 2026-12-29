@@ -1,4 +1,4 @@
-use crate::{CardRef, Event, Snapshot};
+use crate::{CardRef, Event, Fan, Snapshot};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -10,6 +10,22 @@ pub struct Game {
     hover: Option<u64>,
     // Bot draft pack in Arena's display order; the hover is then an index into it.
     pack: Vec<u64>,
+    // Open mulligan screen; the overlay then reports the hand card under the cursor as a hover.
+    fan: Option<Fan>,
+    // Mulligan screen folded by View Battlefield, with the hand it showed; View Browser unfolds it.
+    folded: Option<(Fan, Vec<CardRef>)>,
+    // Card on the stack whose cost or mode choice is open. That screen writes no hovered id, so
+    // this card is shown when nothing else is, until the next game state.
+    casting: Option<u64>,
+    // Cards with several actions, and the one clicked: Arena then asks which action to take without
+    // a log record or hovered ids. Kept like `casting`, but any hover with an id or a click drops it.
+    choices: Vec<u64>,
+    choice: Option<u64>,
+    // For the diagnostics output only: the last hovered card, a click that kept no card and has
+    // no hover after it yet, and the last step of the choice (`note`).
+    last: Option<u64>,
+    clicked: bool,
+    note: Option<&'static str>,
     objects: HashMap<u64, Value>,
     zones: HashMap<u64, Value>,
 }
@@ -18,18 +34,56 @@ impl Game {
     pub fn apply(&mut self, event: Event) -> Snapshot {
         match event {
             Event::Full(state, seat) => {
+                let note = self.choice.map(|_| "choice dropped: state");
                 *self = Self {
                     session: self.session + 1,
                     active: true,
                     seat,
+                    note,
                     ..Self::default()
                 };
                 self.update(state);
             }
-            Event::Diff(state) if self.active => self.update(state),
+            Event::Diff(state) if self.active => {
+                if self.choice.take().is_some() {
+                    self.note = Some("choice dropped: state");
+                }
+                self.casting = None;
+                self.choices.clear();
+                // A card hovered or clicked before this state says nothing of its new actions.
+                self.last = None;
+                self.clicked = false;
+                self.update(state)
+            }
             Event::Hover(id) if self.active => {
+                if let Some(id) = id {
+                    self.note = match self.choice.take() {
+                        Some(choice) if choice == id => Some("choice dropped: same card"),
+                        Some(_) => Some("choice dropped: other card"),
+                        // The hover may have reached the overlay after the click on this card.
+                        None if self.clicked && self.choices.contains(&id) => {
+                            Some("choice missed: hover after click")
+                        }
+                        None => None,
+                    };
+                    self.last = Some(id);
+                }
+                self.clicked = false;
                 self.hover = id.filter(|key| self.objects.contains_key(key))
             }
+            Event::Mulligan(fan) if self.active => {
+                self.fan = Some(fan);
+                self.folded = None;
+            }
+            Event::Casting(id) if self.active => {
+                self.casting = Some(id).filter(|id| {
+                    self.objects
+                        .get(id)
+                        .and_then(|obj| self.zone_of(obj))
+                        .is_some_and(|zone| zone["type"] == "ZoneType_Stack")
+                })
+            }
+            Event::Choices(ids) if self.active => self.choices = ids,
             Event::Hover(id) if !self.pack.is_empty() => {
                 self.hover = id.filter(|&index| index < self.pack.len() as u64)
             }
@@ -56,12 +110,104 @@ impl Game {
         }
     }
 
+    pub fn casting(&self) -> Option<CardRef> {
+        self.casting.or(self.choice).and_then(|id| self.card(id))
+    }
+
+    // Focus lost: the hover, and what the diagnostics knew of it, are stale.
+    pub fn blur(&mut self) {
+        self.hover = None;
+        self.last = None;
+        self.clicked = false;
+    }
+
+    // Last step of the choice since the previous call, for the diagnostics output.
+    pub fn note(&mut self) -> Option<&'static str> {
+        self.note.take()
+    }
+
     pub fn is_active(&self) -> bool {
         self.active
     }
 
     pub fn pack(&self) -> &[u64] {
         &self.pack
+    }
+
+    // The seven cards of the own hand in zone order while a mulligan screen is open.
+    pub fn fan(&self) -> Option<(Fan, Vec<CardRef>)> {
+        Some((self.fan?, self.hand()?))
+    }
+
+    // A mulligan screen is open or folded: a press may land on View Battlefield or View Browser.
+    pub fn mulligan(&self) -> bool {
+        self.fan.is_some() || self.folded.is_some()
+    }
+
+    fn hand(&self) -> Option<Vec<CardRef>> {
+        let hand = self.zones.values().find(|zone| self.own_hand(zone))?;
+        let cards: Vec<CardRef> = hand["objectInstanceIds"]
+            .as_array()?
+            .iter()
+            .map(|id| self.card(id.as_u64()?))
+            .collect::<Option<_>>()?;
+        (cards.len() == 7).then_some(cards)
+    }
+
+    // Left click: opens the action choice of the card under the cursor and closes the mulligan
+    // screen. `toggle` is a confirmed press on View Battlefield or View Browser: it folds an open
+    // screen and unfolds one folded over the same hand; any other click forgets the folded screen.
+    // Returns whether a mulligan screen closed, opened or was forgotten folded: the hover then goes.
+    pub fn click(&mut self, toggle: bool) -> bool {
+        let bound = self.hover.filter(|id| self.choices.contains(id));
+        // Taken, so only the first click after that hover reports it.
+        let last = self.last.take();
+        self.note = if bound.is_some() {
+            Some("choice bound")
+        } else if self.choice.is_some() {
+            Some("choice dropped: click")
+        } else if last.is_some_and(|id| self.choices.contains(&id)) {
+            // The card with several actions was hovered last, but an empty hover came first.
+            Some("choice missed: empty hover first")
+        } else {
+            None
+        };
+        self.clicked = bound.is_none();
+        self.choice = bound;
+        let folded = self.folded.take();
+        let open = self.fan();
+        if self.close_fan() {
+            self.folded = open.filter(|_| toggle);
+            return true;
+        }
+        let Some((fan, hand)) = folded else {
+            return false;
+        };
+        self.fan = (toggle && self.hand().as_ref() == Some(&hand)).then_some(fan);
+        // The hover the log reported over the folded hand belongs to another view, and if the
+        // press was View Browser unrecognised, the fan is back over it.
+        self.hover = None;
+        true
+    }
+
+    // Closes the mulligan screen together with the hover it reported, and forgets a folded one.
+    fn close_fan(&mut self) -> bool {
+        self.folded = None;
+        let open = self.fan.take().is_some();
+        if open {
+            self.hover = None;
+        }
+        open
+    }
+
+    fn own_hand(&self, zone: &Value) -> bool {
+        zone["type"] == "ZoneType_Hand"
+            && self.seat.is_some()
+            && zone["ownerSeatId"].as_u64() == self.seat
+    }
+
+    fn zone_of(&self, obj: &Value) -> Option<&Value> {
+        self.zones.get(&obj["zoneId"].as_u64()?)
     }
 
     pub fn object_type(&self, id: u64) -> Option<&str> {
@@ -86,6 +232,9 @@ impl Game {
                 }
             }
         }
+        if state["gameInfo"]["stage"] == "GameStage_Play" {
+            self.close_fan();
+        }
         if let Some(ids) = state["diffDeletedInstanceIds"].as_array() {
             for id in ids.iter().filter_map(Value::as_u64) {
                 self.objects.remove(&id);
@@ -105,22 +254,37 @@ impl Game {
             });
         }
         let obj = self.objects.get(&id)?;
-        if obj["type"] != "GameObjectType_Card" {
-            return None;
-        }
-        let zone = self.zones.get(&obj["zoneId"].as_u64()?)?;
-        match zone["type"].as_str()? {
-            "ZoneType_Hand" if self.seat.is_some() && self.seat == zone["ownerSeatId"].as_u64() => {
-                ()
+        let public = obj["visibility"] == "Visibility_Public";
+        let grp_id = match obj["type"].as_str()? {
+            "GameObjectType_Card" | "GameObjectType_Token" => {
+                let zone = self.zone_of(obj)?;
+                let token = obj["type"] == "GameObjectType_Token";
+                match zone["type"].as_str()? {
+                    "ZoneType_Hand" if public || (!token && self.own_hand(zone)) => (),
+                    "ZoneType_Battlefield"
+                    | "ZoneType_Graveyard"
+                    | "ZoneType_Stack"
+                    | "ZoneType_Exile"
+                    | "ZoneType_Command"
+                        if public => {}
+                    _ => return None,
+                }
+                obj["grpId"].as_u64().filter(|&v| v != 0)?
             }
-            "ZoneType_Battlefield" | "ZoneType_Graveyard" | "ZoneType_Stack"
-                if obj["visibility"] == "Visibility_Public" =>
-            {
-                ()
+            "GameObjectType_RevealedCard" if public => obj["grpId"].as_u64().filter(|&v| v != 0)?,
+            "GameObjectType_Ability" if public => {
+                let zone = self.zone_of(obj)?;
+                if !matches!(
+                    zone["type"].as_str()?,
+                    "ZoneType_Stack" | "ZoneType_Pending"
+                ) {
+                    return None;
+                }
+                // Ability grpIds use a separate numbering that can collide with card grpIds.
+                obj["objectSourceGrpId"].as_u64().filter(|&v| v != 0)?
             }
             _ => return None,
-        }
-        let grp_id = obj["grpId"].as_u64().filter(|&v| v != 0)?;
+        };
         Some(CardRef {
             instance_id: id,
             grp_id,

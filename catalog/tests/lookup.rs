@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use catalog::Catalog;
+use catalog::{Catalog, HandKey};
 use engine::{CardRef, Lang};
 use rusqlite::Connection;
 
@@ -108,6 +108,22 @@ fn revision_keeps_original_flavor() {
     assert_eq!(flavor.lang, Lang::En);
     assert_eq!(flavor.text, "English flavor quote.");
     assert_eq!(flavor.attribution.as_deref(), Some("Flavor Author"));
+}
+
+#[test]
+fn hand_keys_skip_cards_without_rank() {
+    let db = TestDb::new();
+    let catalog = Catalog::open(db.path()).unwrap();
+    let keys = catalog.hand_keys().unwrap();
+    let blue = HandKey {
+        frame: Some(12),
+        rank: 2,
+    };
+    let land = HandKey {
+        frame: None,
+        rank: 1,
+    };
+    assert_eq!(keys, [(100, blue), (700, land)].into_iter().collect());
 }
 
 #[test]

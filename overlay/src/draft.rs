@@ -1,22 +1,19 @@
-use crate::{Point, Rect};
+use crate::{Point, Rect, area};
 
 // Cards per row, then x, x step, card width, y, y step, card height as fractions of the play area,
 // measured on Arena's draft screen for the deck at the bottom (`ColumnView` 1) and on the right (0).
 const BOTTOM: (u64, [f64; 6]) = (8, [0.1705, 0.0834, 0.0710, 0.1618, 0.1849, 0.1769]);
 const RIGHT: (u64, [f64; 6]) = (5, [0.1430, 0.1020, 0.0950, 0.1671, 0.2480, 0.2356]);
 
-// Index of the pack card under the cursor. Arena draws a 16:9 play area centred in its window;
-// the window and the cursor share the coordinates of the main display's top-left corner.
+// Index of the pack card under the cursor.
 pub fn cell(window: Rect, column_view: i64, cards: usize, cursor: Point) -> Option<u64> {
     let (per_row, [x, dx, width, y, dy, height]) = match column_view {
         1 => BOTTOM,
         0 => RIGHT,
         _ => return None,
     };
-    let area_width = window.width.min(window.height * 16. / 9.);
-    let area_height = area_width * 9. / 16.;
-    let fx = (cursor.x - window.x - (window.width - area_width) / 2.) / area_width - x;
-    let fy = (cursor.y - window.y - (window.height - area_height) / 2.) / area_height - y;
+    let at = area(window, cursor);
+    let (fx, fy) = (at.x - x, at.y - y);
     if fx < 0. || fy < 0. {
         return None;
     }

@@ -27,13 +27,13 @@ fn match_history() {
 #[test]
 fn hidden() {
     let mut game = Game::default();
-    for kind in ["Card", "Ability", "Token", "TriggerHolder"] {
-        let zone = if kind == "Card" { "Hand" } else { "Stack" };
-        game.apply(Event::Full(json!({"zones":[{"zoneId":1,"type":format!("ZoneType_{zone}"),"ownerSeatId":2}],
- "gameObjects":[{"instanceId":1,"grpId":10,"zoneId":1,"type":format!("GameObjectType_{kind}"),"visibility":"Visibility_Public"}]}),Some(1)));
-        assert!(game.apply(Event::Hover(Some(1))).card.is_none());
-    }
+    game.apply(Event::Full(json!({"zones":[{"zoneId":1,"type":"ZoneType_Stack"}],
+ "gameObjects":[{"instanceId":1,"grpId":10,"zoneId":1,"type":"GameObjectType_TriggerHolder","visibility":"Visibility_Public"}]}),Some(1)));
+    assert!(game.apply(Event::Hover(Some(1))).card.is_none());
     assert!(game.apply(Event::Hover(Some(777))).card.is_none());
+    game.apply(Event::Full(json!({"zones":[{"zoneId":1,"type":"ZoneType_Stack"}],
+ "gameObjects":[{"instanceId":1,"grpId":10,"zoneId":1,"type":"GameObjectType_Token","visibility":"Visibility_Public"}]}),Some(1)));
+    assert_eq!(game.apply(Event::Hover(Some(1))).card.unwrap().grp_id, 10);
 }
 #[test]
 fn restart_and_rotation() {
@@ -72,4 +72,49 @@ fn restart_and_rotation() {
         game.apply(Event::Hover(Some(282))).card.unwrap().grp_id,
         75528
     );
+}
+#[test]
+fn mulligan_request_already_in_the_log_opens_no_fan() {
+    let path = std::env::temp_dir().join(format!("mtga-mulligan-{}.log", std::process::id()));
+    let hand: Vec<_> = (11..18).collect();
+    let objects: Vec<_> = hand
+        .iter()
+        .map(|id| json!({"instanceId": id, "grpId": id * 10, "zoneId": 31, "type": "GameObjectType_Card"}))
+        .collect();
+    let state = json!({
+        "type": "GameStateType_Full",
+        "gameInfo": {"stage": "GameStage_Start"},
+        "zones": [{"zoneId": 31, "type": "ZoneType_Hand", "ownerSeatId": 1, "objectInstanceIds": hand}],
+        "gameObjects": objects
+    });
+    let record = json!({"greToClientEvent": {"greToClientMessages": [
+        {"type": "GREMessageType_GameStateMessage", "systemSeatIds": [1], "gameStateMessage": state},
+        {"type": "GREMessageType_MulliganReq", "systemSeatIds": [1]}
+    ]}});
+    let line = format!("{record}\n");
+    fs::write(&path, &line).unwrap();
+    let mut tail = Tail::new(&path);
+    let mut game = Game::default();
+    let mut poll = |tail: &mut Tail| {
+        for event in tail.poll().unwrap() {
+            game.apply(event);
+        }
+        game.fan().map(|(fan, _)| fan)
+    };
+    // At start the request is history: the match is known, the fan is not.
+    assert_eq!(poll(&mut tail), None);
+    // A fresh request written afterwards opens it.
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(line.as_bytes())
+        .unwrap();
+    assert_eq!(poll(&mut tail), Some(Fan::Keep));
+    // Rereading a rotated file treats the requests in it as history again.
+    let other = path.with_extension("new");
+    fs::copy(&path, &other).unwrap();
+    fs::rename(other, &path).unwrap();
+    assert_eq!(poll(&mut tail), None);
+    fs::remove_file(path).unwrap();
 }

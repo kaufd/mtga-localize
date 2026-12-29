@@ -1,7 +1,7 @@
 use crate::metrics::{Kind, Recorder};
-use catalog::Catalog;
+use catalog::{Catalog, HandKey};
 use engine::{
-    Event, Lang, Text,
+    Event, Fan, Lang, Text,
     hold::{Command, Hold, Input, Ticket},
 };
 use std::{
@@ -17,6 +17,8 @@ pub struct App {
     revision: u64,
     // Arena's draft order of each card, to lay a pack out as Arena shows it.
     order: HashMap<u64, i64>,
+    // Arena's mulligan order keys, for the cards where it is known.
+    hand_keys: HashMap<u64, HandKey>,
     pub text: Option<Text>,
     // Some when MTGA_OVERLAY_METRICS=1.
     pub metrics: Option<Recorder>,
@@ -24,6 +26,10 @@ pub struct App {
 impl App {
     pub fn new(catalog: Catalog, lang: Lang) -> Self {
         let order = catalog.order().unwrap_or_else(|err| {
+            eprintln!("{err}");
+            HashMap::new()
+        });
+        let hand_keys = catalog.hand_keys().unwrap_or_else(|err| {
             eprintln!("{err}");
             HashMap::new()
         });
@@ -49,6 +55,7 @@ impl App {
             replies,
             revision: 0,
             order,
+            hand_keys,
             text: None,
             metrics: Recorder::from_env(),
         }
@@ -59,6 +66,10 @@ impl App {
             let commands = self.hold.update(input);
             self.execute(commands, Some((true, at)));
         }
+    }
+    pub fn click(&mut self, toggle: bool) {
+        let commands = self.hold.update(Input::Click(toggle));
+        self.execute(commands, Some((true, Instant::now())));
     }
     // Ends the empty hover pause; call it after the events of the pass.
     pub fn tick(&mut self, at: Instant) {
@@ -90,6 +101,31 @@ impl App {
     pub fn pack_len(&self) -> usize {
         self.hold.pack().len()
     }
+    // Instances of the hand cards as Arena fans them out. A card without a key, or a pair of cards
+    // the result contradicts, would make the place under the cursor a guess, so such a hand has no fan.
+    pub fn fan(&self) -> Option<(Fan, Vec<u64>)> {
+        let (fan, cards) = self.hold.fan()?;
+        let mut hand = cards
+            .into_iter()
+            .map(|card| Some((card.instance_id, *self.hand_keys.get(&card.grp_id)?)))
+            .collect::<Option<Vec<_>>>()?;
+        // A blank frame skips the frame step, so the order is not transitive: sort by insertion
+        // from the log order, as Arena does, since std sorts may panic on such an order.
+        for i in 1..hand.len() {
+            let mut j = i;
+            while j > 0 && before(hand[j].1, hand[j - 1].1) {
+                hand.swap(j, j - 1);
+                j -= 1;
+            }
+        }
+        let consistent =
+            (0..hand.len()).all(|i| (i + 1..hand.len()).all(|j| !before(hand[j].1, hand[i].1)));
+        consistent.then(|| (fan, hand.into_iter().map(|(id, _)| id).collect()))
+    }
+    // A mulligan screen is open or folded, whether or not its hand can be laid out.
+    pub fn mulligan(&self) -> bool {
+        self.hold.mulligan()
+    }
     pub fn drain(&mut self) {
         while let Ok(reply) = self.replies.try_recv() {
             self.dispatch(reply)
@@ -105,6 +141,12 @@ impl App {
     }
     // `cause` is the arrival time of the input and whether it was a key sample.
     fn execute(&mut self, commands: Vec<Command>, cause: Option<(bool, Instant)>) {
+        // Taken after every input, so it does not wait for the next one; printed with the metrics.
+        if let Some(note) = self.hold.note()
+            && self.metrics.is_some()
+        {
+            eprintln!("diag {note}");
+        }
         for command in commands {
             match command {
                 Command::Hide => {
@@ -137,5 +179,13 @@ impl App {
                 }
             }
         }
+    }
+}
+
+// Arena compares frames when both are known and differ, otherwise the rest of the key.
+fn before(a: HandKey, b: HandKey) -> bool {
+    match (a.frame, b.frame) {
+        (Some(a_frame), Some(b_frame)) if a_frame != b_frame => a_frame < b_frame,
+        _ => a.rank < b.rank,
     }
 }

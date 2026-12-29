@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36">
+  <!-- Menu bar template image: only the alpha channel is used. Same shapes as packaging/icon.svg. -->
+  <mask id="gap"><rect width="36" height="36" fill="#fff"/><rect x="12.5" y="13" width="23" height="18" rx="6" fill="#000"/></mask>
+  <g mask="url(#gap)"><path fill-rule="evenodd" transform="rotate(-14 13 17)" d="M8 3.5H19Q22 3.5 22 6.5V28Q22 31 19 31H8Q5 31 5 28V6.5Q5 3.5 8 3.5ZM12 6Q12.600 9.900 16.500 10.500Q12.600 11.100 12 15Q11.400 11.100 7.500 10.500Q11.400 9.900 12 6Z"/></g>
+  <path fill-rule="evenodd" d="M19 15H30Q34 15 34 19V24.500Q34 28.500 30 28.500H25L20 33V28.500H19Q15 28.500 15 24.500V19Q15 15 19 15ZM19 19V21H30V19ZM19 23V25H26V23Z"/>
+</svg>

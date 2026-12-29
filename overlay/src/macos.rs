@@ -4,7 +4,7 @@ use objc2::msg_send;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::runtime::Bool;
-use objc2_foundation::{NSPoint, NSRect, NSSize};
+use objc2_foundation::{NSEdgeInsets, NSPoint, NSRect, NSSize};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_void};
@@ -13,6 +13,8 @@ pub const ARENA_BUNDLE_ID: &str = "com.wizards.mtga";
 const LEFT_OPTION_KEY: u16 = 58;
 const RIGHT_OPTION_KEY: u16 = 61;
 const COMBINED_SESSION_STATE: i32 = 0;
+const LEFT_MOUSE_DOWN: u32 = 1;
+const LEFT_BUTTON: u32 = 0;
 
 #[link(name = "CoreGraphics", kind = "framework")]
 #[allow(non_upper_case_globals)]
@@ -20,6 +22,8 @@ unsafe extern "C" {
     fn CGEventCreate(source: *const c_void) -> *mut c_void;
     fn CGEventGetLocation(event: *mut c_void) -> NSPoint;
     fn CGEventSourceKeyState(state: i32, key: u16) -> u8;
+    fn CGEventSourceCounterForEventType(state: i32, kind: u32) -> u32;
+    fn CGEventSourceButtonState(state: i32, button: u32) -> bool;
     fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> *const c_void;
     fn CGRectMakeWithDictionaryRepresentation(dict: *const c_void, rect: *mut NSRect) -> bool;
     static kCGWindowOwnerPID: *const c_void;
@@ -68,6 +72,10 @@ impl Platform {
             option: modifiers.held(),
             cursor,
             visible,
+            clicks: unsafe {
+                CGEventSourceCounterForEventType(COMBINED_SESSION_STATE, LEFT_MOUSE_DOWN)
+            },
+            pressed: unsafe { CGEventSourceButtonState(COMBINED_SESSION_STATE, LEFT_BUTTON) },
         })
     }
 }
@@ -96,26 +104,33 @@ fn modifiers() -> Modifiers {
     }
 }
 
-fn visible_area(cursor: Point) -> Option<Rect> {
+struct Display {
+    screen: *mut AnyObject,
+    frame: Rect,
+    visible: Rect,
+}
+
+// Displays in the cursor's coordinates: points from the top-left corner of the main display. The
+// screens are autoreleased: use them within the current pass.
+fn displays() -> Vec<Display> {
     let screens = unsafe {
         let screens: *mut AnyObject = msg_send![class!(NSScreen), screens];
         if screens.is_null() {
-            return None;
+            return Vec::new();
         }
         let count: usize = msg_send![screens, count];
-        if count == 0 {
-            return None;
-        }
-        let mut pairs = Vec::with_capacity(count);
+        let mut screens_info = Vec::with_capacity(count);
         for index in 0..count {
             let screen: *mut AnyObject = msg_send![screens, objectAtIndex: index];
             let frame: NSRect = msg_send![screen, frame];
             let visible: NSRect = msg_send![screen, visibleFrame];
-            pairs.push((frame, visible));
+            screens_info.push((screen, frame, visible));
         }
-        pairs
+        screens_info
     };
-    let primary_height = screens[0].0.size.height;
+    let Some(primary_height) = screens.first().map(|(_, frame, _)| frame.size.height) else {
+        return Vec::new();
+    };
     let convert = |rect: NSRect| {
         Rect::new(
             rect.origin.x,
@@ -124,17 +139,51 @@ fn visible_area(cursor: Point) -> Option<Rect> {
             rect.size.height,
         )
     };
-    for (frame, visible) in &screens {
-        let frame = convert(*frame);
-        if cursor.x >= frame.x
-            && cursor.x < frame.right()
-            && cursor.y >= frame.y
-            && cursor.y < frame.bottom()
-        {
-            return Some(convert(*visible));
-        }
-    }
-    Some(convert(screens[0].1))
+    screens
+        .into_iter()
+        .map(|(screen, frame, visible)| Display {
+            screen,
+            frame: convert(frame),
+            visible: convert(visible),
+        })
+        .collect()
+}
+
+fn visible_area(cursor: Point) -> Option<Rect> {
+    let displays = displays();
+    let display = displays
+        .iter()
+        .find(|display| {
+            let frame = display.frame;
+            cursor.x >= frame.x
+                && cursor.x < frame.right()
+                && cursor.y >= frame.y
+                && cursor.y < frame.bottom()
+        })
+        .or(displays.first())?;
+    Some(display.visible)
+}
+
+// Whether the window covers a whole display, or all of it below the camera housing, as Arena's
+// full screen does. A titled window shifts the play area from where `area` puts it.
+pub fn fills_display(window: Rect) -> bool {
+    displays().iter().any(|display| {
+        let frame = display.frame;
+        // `safeAreaInsets` appeared in macOS 12; older systems have no camera housing.
+        let top = if objc2::available!(macos = 12.0) {
+            let insets: NSEdgeInsets = unsafe { msg_send![display.screen, safeAreaInsets] };
+            insets.top
+        } else {
+            0.
+        };
+        let below = Rect::new(frame.x, frame.y + top, frame.width, frame.height - top);
+        window == frame || window == below
+    })
+}
+
+// Frame of Arena's largest window while Arena is the frontmost application.
+pub fn arena_frame() -> Option<Rect> {
+    arena_pid().and_then(arena_window)
 }
 
 fn arena_focused() -> bool {
@@ -269,6 +318,8 @@ pub fn configure(window: &gpui::Window) {
     }
 }
 
+pub type Native = Retained<AnyObject>;
+
 // Keeps GPUI's NSView on the main thread so the window can be moved, shown and redrawn
 // outside a GPUI window update.
 pub fn native(window: &gpui::Window) -> Option<Retained<AnyObject>> {
@@ -335,4 +386,10 @@ pub fn display(view: &AnyObject) {
         let layer: *mut AnyObject = msg_send![view, layer];
         let _: () = msg_send![layer, display];
     }
+}
+
+// AppKit objects autoreleased by one poll pass are freed at its end, not by whatever pool the
+// dispatch queue happens to drain.
+pub fn pass<R>(run: impl FnOnce() -> R) -> R {
+    objc2::rc::autoreleasepool(|_| run())
 }
