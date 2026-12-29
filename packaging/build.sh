@@ -46,6 +46,7 @@ mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 cp "$root/packaging/Info.plist" "$bundle/Contents/Info.plist"
 cp "$target/release/overlay" "$bundle/Contents/MacOS/overlay"
 chmod 755 "$bundle/Contents/MacOS/overlay"
+cp "$root/packaging/icon.icns" "$bundle/Contents/Resources/icon.icns"
 cp "$db" "$bundle/Contents/Resources/cards.db"
 chmod 644 "$bundle/Contents/Resources/cards.db"
 cp "$root/overlay/resources/en.ftl" "$bundle/Contents/Resources/en.ftl"
@@ -53,7 +54,7 @@ cp "$root/overlay/resources/ru.ftl" "$bundle/Contents/Resources/ru.ftl"
 cp "$root/LICENSE" "$bundle/Contents/Resources/LICENSE.txt"
 cp "$root/overlay/resources/mana/LICENSE" "$bundle/Contents/Resources/Mana-LICENSE.txt"
 cp "$root/vendor/gpui/LICENSE-APACHE" "$bundle/Contents/Resources/GPUI-LICENSE-APACHE.txt"
-chmod 644 "$bundle/Contents/Resources/en.ftl" "$bundle/Contents/Resources/ru.ftl" \
+chmod 644 "$bundle/Contents/Resources/icon.icns" "$bundle/Contents/Resources/en.ftl" "$bundle/Contents/Resources/ru.ftl" \
     "$bundle/Contents/Resources/LICENSE.txt" "$bundle/Contents/Resources/Mana-LICENSE.txt" \
     "$bundle/Contents/Resources/GPUI-LICENSE-APACHE.txt"
 plutil -lint "$bundle/Contents/Info.plist" >/dev/null

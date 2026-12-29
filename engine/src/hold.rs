@@ -1,4 +1,4 @@
-use crate::{CardRef, Event, Game, Lang, Snapshot, Text};
+use crate::{CardRef, Event, Fan, Game, Lang, Snapshot, Text};
 use std::time::{Duration, Instant};
 
 // Arena writes an empty hover between neighbouring cards and the next ID about 85-140 ms
@@ -25,6 +25,10 @@ pub enum Input {
     Focus(bool),
     Option(bool),
     Lang(Lang),
+    // Left mouse button pressed in Arena: closes the mulligan screen until its next request and
+    // keeps a card whose action choice it opens. `true` for a confirmed press on View Battlefield
+    // or View Browser, which folds the screen and unfolds it again (`Game::click`).
+    Click(bool),
     // Current time, to end the pause after an empty hover.
     Tick(Instant),
     Reply { ticket: Ticket, text: Option<Text> },
@@ -83,11 +87,12 @@ impl Hold {
         self.change(before)
     }
 
-    // The draft has no hover in the log: the overlay reports the pack index under the cursor,
-    // and only a change goes through the hover path, with its pause and focus rules.
+    // The draft and the mulligan have no hover in the log: the overlay reports the pack index or
+    // the hand card's instance under the cursor, and only a change goes through the hover path,
+    // with its pause and focus rules.
     pub fn cell(&mut self, cell: Option<u64>, at: Instant) -> Vec<Command> {
         let current = self.snapshot.card.as_ref().map(|card| card.instance_id);
-        if self.game.pack().is_empty() || current == cell {
+        if (self.game.pack().is_empty() && self.game.fan().is_none()) || current == cell {
             return vec![];
         }
         self.event_at(Event::Hover(cell), at)
@@ -97,19 +102,37 @@ impl Hold {
         self.game.pack()
     }
 
+    pub fn fan(&self) -> Option<(Fan, Vec<CardRef>)> {
+        self.game.fan()
+    }
+
+    pub fn mulligan(&self) -> bool {
+        self.game.mulligan()
+    }
+
+    pub fn note(&mut self) -> Option<&'static str> {
+        self.game.note()
+    }
+
     pub fn update(&mut self, input: Input) -> Vec<Command> {
         let before = self.ticket();
         match input {
             Input::Focus(focus) => {
                 if self.focus && !focus {
                     // A fresh hover is required after focus returns, even for the same card.
-                    self.game.apply(Event::Hover(None));
+                    self.game.blur();
                     self.snapshot = Snapshot::default()
                 }
                 self.focus = focus;
             }
             Input::Option(option) => self.option = option,
             Input::Lang(lang) => self.lang = lang,
+            Input::Click(toggle) => {
+                if self.game.click(toggle) {
+                    self.snapshot.card = None;
+                    self.blank = None;
+                }
+            }
             Input::Tick(at) => {
                 if !self
                     .blank
@@ -169,8 +192,10 @@ impl Hold {
         Some(Ticket {
             session: self.snapshot.session,
             generation: self.generation,
+            // The casting card comes last, so a card kept through the pause does not flicker to it.
             card: (self.snapshot.card.clone())
-                .or_else(|| self.blank.as_ref().map(|(_, card)| card.clone()))?,
+                .or_else(|| self.blank.as_ref().map(|(_, card)| card.clone()))
+                .or_else(|| self.game.casting())?,
             lang: self.lang,
         })
     }

@@ -6,4 +6,3 @@ Player*.log
 *.db*
 *.sqlite*
 .DS_Store
-!/data/cards-ru-v6.db

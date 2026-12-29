@@ -1491,6 +1491,7 @@ name = "engine"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3722,7 +3723,7 @@ dependencies = [
 
 [[package]]
 name = "overlay"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "catalog",
  "engine",
@@ -3731,6 +3732,7 @@ dependencies = [
  "objc2-foundation",
  "raw-window-handle",
  "rusqlite",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

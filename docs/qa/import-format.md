@@ -17,7 +17,7 @@ cargo run -p builder -- import <Raw_CardDatabase_*.mtga> <новый путь .d
 ## Результат (схема 2)
 
 - `metadata`: `schema_version = 2`, `database_version = Data <Versions.Data> / GRP <Versions.GRP>`, `build_date`, `source_date` (дата изменения файла источника, UTC), `notice`, `inventory_size` (число строк `Cards`, по нему audit проверяет потери). Схема создаётся из `catalog::SCHEMA`, версия — `catalog::SCHEMA_VERSION`.
-- `raw_inventory`: по строке на каждую запись `Cards` до фильтрации, включая токены. В строке хранится `source = arena-local`, версия, дата, JSON `payload` и FNV-1a `checksum` от payload. Payload содержит только `grpId`, `set`, `digitalSet`, `number`, флаги `token`, `primary`, `digital`, `rebalanced`, `linkedFaces`, `hasRules` (непустой `AbilityIds` до любых исключений), `hasFlavor` (есть непустая английская цитата `Formatted = 0` до фильтрации) и `status` (`imported` или причину исключения). Тексты карт в инвентарь не копируются.
+- `raw_inventory`: по строке на каждую запись `Cards` до фильтрации, включая токены (их импорт идёт обычным разбором). В строке хранится `source = arena-local`, версия, дата, JSON `payload` и FNV-1a `checksum` от payload. Payload содержит только `grpId`, `set`, `digitalSet`, `number`, флаги `token`, `primary`, `digital`, `rebalanced`, `linkedFaces`, `hasRules` (непустой `AbilityIds` до любых исключений), `hasFlavor` (есть непустая английская цитата `Formatted = 0` до фильтрации) и `status` (`imported` или причину исключения). Тексты карт в инвентарь не копируются.
 - `cards`: однозначно восстановленные карты на английском, по одной строке на `grp_id`. `version` принимает значение `paper`, `digital` или `rebalanced` по флагам. Для связанных сторон (`LinkedFaceGrpIds` не пуст) `face` хранит строку своего `grp_id` без предположений о front/back; у обычных карт `face` пуст. Тексты и имена сторон берутся из данных своей строки `grp_id`.
 - `card_editions`: одно издание `ExpansionCode` на карту. `external_id = <ExpansionCode>-<CollectorNumber>`. Здесь же хранятся английская цитата и её ревизия.
 - Таблицы `card_translations` и `flavor_texts` остаются пустыми: в источнике нет `ru`.
@@ -39,8 +39,8 @@ cargo run -p builder -- import <Raw_CardDatabase_*.mtga> <новый путь .d
 
 | Причина | Условие |
 |---|---|
-| `token` | `IsToken` |
 | `missing_title_or_type` | `TitleId` или `TypeTextId` равен 0 |
+| `token_missing_type` | `IsToken` и нет непустой английской строки типа `Formatted = 1` |
 | `missing_text` | нет непустой строки en для названия, типа, подтипа или способности |
 | `complex_cost` | стоимость не разбирается как последовательность `o<символ>` и/или `o(<символ через /)>` без пустых частей; гибридные и фирексийские символы поддерживаются |
 | `ability_format` | элемент `AbilityIds` не имеет вида `число:LocId` |
@@ -65,8 +65,8 @@ cargo run -p builder -- audit <db>
 - `status = imported` не совпадает с наличием строки в `cards`, или в `cards` есть `grp_id`, которого нет в инвентаре.
 
 Охват считается так:
-- Токены не входят в охват.
-- Знаменатель — все не-токены с `hasRules`, включая исключённые при импорте.
+- Токены входят в охват наравне с картами; их число выводится отдельной строкой отчёта.
+- Знаменатель — все карты с `hasRules`, включая токены и исключённые при импорте.
 - Перевод карты ищется через `Catalog::lookup(grp_id, ru)`: учитывается только принятый перевод с актуальной ревизией правил.
 - Пропуски группируются по причине: `status` исключённой карты или `untranslated`.
 
@@ -84,5 +84,5 @@ cargo run -p builder -- audit <db>
 
 - Из текстов `Formatted = 1` удаляются только пять известных парных типов тегов; иные теги, если появятся в источнике, сохраняются без изменений.
 - У карты без `ExpansionCode` нет издания, поэтому цитата не сохраняется.
-- Связанные стороны импортируются каждая со своим `grp_id` и текстом; общий текст или имя другой стороны не подставляются. Токены не попадают в показ, но остаются в инвентаре. Карты с непустым `TextChangeData` импортируются по активным парам `AbilityIds`; скрытые старые способности из `HiddenAbilityIds` игнорируются.
+- Связанные стороны импортируются каждая со своим `grp_id` и текстом; общий текст или имя другой стороны не подставляются. Токены проходят обычный разбор; жетоны без английской строки типа исключаются с причиной `token_missing_type`, без hand-ключа получают `hand_rank = NULL`. Карты с непустым `TextChangeData` импортируются по активным парам `AbilityIds`; скрытые старые способности из `HiddenAbilityIds` игнорируются.
 - Bulk-файл Scryfall целиком загружается в память.

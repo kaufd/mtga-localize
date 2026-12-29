@@ -1,5 +1,7 @@
 pub mod draft;
+pub mod mulligan;
 pub mod window;
+pub mod windows;
 
 #[cfg(target_os = "macos")]
 pub mod macos;
@@ -52,6 +54,18 @@ impl Rect {
     }
 }
 
+// Cursor as fractions of the play area. Arena draws a 16:9 play area centred in its window;
+// the window and the cursor share one coordinate system: on macOS, points from the main display's
+// top-left corner; on Windows, see `windows::logical`.
+pub fn area(window: Rect, cursor: Point) -> Point {
+    let width = window.width.min(window.height * 16. / 9.);
+    let height = width * 9. / 16.;
+    Point {
+        x: (cursor.x - window.x - (window.width - width) / 2.) / width,
+        y: (cursor.y - window.y - (window.height - height) / 2.) / height,
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Modifiers {
     pub left: bool,
@@ -70,6 +84,11 @@ pub struct Sample {
     pub option: bool,
     pub cursor: Point,
     pub visible: Rect,
+    // Left button presses, since login on macOS and since start on Windows; a counter keeps a press
+    // shorter than the poll.
+    pub clicks: u32,
+    // The left button is held down now.
+    pub pressed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

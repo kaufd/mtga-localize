@@ -29,7 +29,11 @@ CREATE TABLE cards (
     cost TEXT NOT NULL,
     characteristics TEXT NOT NULL,
     -- Place among all Arena cards in the draft pack order.
-    draft_order INTEGER NOT NULL
+    draft_order INTEGER NOT NULL,
+    -- Arena's mulligan order: the frame colour, NULL when unknown, then the rank of the rest of the
+    -- key, NULL where Arena gives no land or cost order.
+    hand_frame INTEGER,
+    hand_rank INTEGER
 );
 
 CREATE TABLE card_editions (

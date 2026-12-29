@@ -1,0 +1,44 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>MTGA Localize — Шёпот карты</title>
+  <defs>
+    <linearGradient id="night" x2=".28" y2="1">
+      <stop stop-color="#3d5080"/>
+      <stop offset=".52" stop-color="#232f4d"/>
+      <stop offset="1" stop-color="#121826"/>
+    </linearGradient>
+    <linearGradient id="rim" x2="0" y2="1">
+      <stop stop-color="#8fa3cf"/>
+      <stop offset=".42" stop-color="#3a4a70"/>
+      <stop offset="1" stop-color="#0e1320"/>
+    </linearGradient>
+    <linearGradient id="amber" x1=".15" y1="0" x2=".6" y2="1">
+      <stop stop-color="#fbe6ae"/>
+      <stop offset=".43" stop-color="#e9bd62"/>
+      <stop offset="1" stop-color="#c98f2e"/>
+    </linearGradient>
+    <linearGradient id="paper" x2=".2" y2="1">
+      <stop stop-color="#fffdf7"/>
+      <stop offset=".5" stop-color="#f8f3e6"/>
+      <stop offset="1" stop-color="#ddd0b0"/>
+    </linearGradient>
+    <path id="tile" d="M387 100H637C737 100 787 100 840 135Q889 168 906 222C924 267 924 320 924 387V637C924 737 924 787 889 840Q856 889 802 906C757 924 704 924 637 924H387C287 924 237 924 184 889Q135 856 118 802C100 757 100 704 100 637V387C100 287 100 237 135 184Q168 135 222 118C267 100 320 100 387 100Z"/>
+    <rect id="card" x="226" y="215" width="394" height="550" rx="56"/>
+    <path id="note" d="M523 426H731Q840 426 840 535V635Q840 744 731 744H682L569 832Q548 847 548 820V744H523Q414 744 414 635V535Q414 426 523 426Z"/>
+  </defs>
+  <use xlink:href="#tile" y="9" fill="#0a0e18" opacity=".28"/>
+  <use xlink:href="#tile" fill="url(#night)" stroke="url(#rim)" stroke-width="8"/>
+  <g transform="rotate(-16 423 490)">
+    <use xlink:href="#card" y="23" fill="#0d1322" opacity=".55"/>
+    <use xlink:href="#card" y="10" fill="#9a6a1c"/>
+    <use xlink:href="#card" fill="url(#amber)"/>
+    <path d="M226 301V271Q226 215 282 215H564Q620 215 620 271V301Q617 224 564 224H282Q229 224 226 301" fill="#fff3cf"/>
+    <path transform="translate(373 382) scale(.8) translate(-389 -410)" d="M392 277C409 362 430 387 504 407Q515 410 504 414C430 434 409 459 392 544Q389 558 385 544C368 459 347 434 273 414Q262 410 273 407C347 387 368 362 385 277Q389 263 392 277" fill="#1b2438"/>
+    <path d="M530 249Q538 292 575 302Q538 312 530 355Q522 312 485 302Q522 292 530 249" fill="#1b2438"/>
+  </g>
+  <g transform="translate(12 14)">
+  <use xlink:href="#note" y="10" stroke="#162036" stroke-width="60" stroke-linejoin="round" fill="#162036"/>
+  <use xlink:href="#note" y="10" fill="#b3a37c"/>
+  <use xlink:href="#note" fill="url(#paper)"/>
+  <path d="M515 530H741M515 658H649" fill="none" stroke="#1b2438" stroke-width="64" stroke-linecap="round"/>
+  </g>
+</svg>
