@@ -62,7 +62,7 @@ def package():
         ],
         "loc_splits": [
             {"old_loc_id": MONK, "source_sha256": sha("Monk"), "ru_text": "Монах",
-             "font": TITLE_FONT, "columns": ["Cards.SubtypeTextId"]},
+             "font": TITLE_FONT, "columns": ["Cards.SubtypeTextId", "Enums.LocId"]},
             {"old_loc_id": FLYING, "source_sha256": sha("Flying"), "ru_text": "Полёт",
              "font": None,
              "columns": ["Abilities.TextId", "Cards.AbilityIds", "Cards.HiddenAbilityIds"]},
@@ -111,7 +111,7 @@ class KeysV6Tests(unittest.TestCase):
                 INSERT INTO Abilities VALUES (8, {FLYING}), (9, {FLYING}), (61, {LONG});
                 INSERT INTO Prompts VALUES (2, {FLYING});
                 CREATE TABLE Enums(Type TEXT, Value INT, LocId INT);
-                INSERT INTO Enums VALUES ('SubType', 1, {MONK});
+                INSERT INTO Enums VALUES ('SubType', 1, {MONK}), ('CounterType', 1, {MONK});
                 INSERT INTO Localizations_enUS VALUES ({LONG}, 1, 'Long rule.');
                 INSERT INTO Localizations_enUS VALUES ({MONK}, 1, 'Monk');
                 INSERT INTO Localizations_enUS VALUES ({FLYING}, 1, 'Flying');
@@ -187,6 +187,9 @@ class KeysV6Tests(unittest.TestCase):
         }
         card["Abilities"] -= {(8, FLYING), (9, FLYING)}
         card["Abilities"] |= {(8, NEW_FLYING), (9, NEW_FLYING)}
+        # The type filter keeps the old key: ("SubType", 1, MONK) does not change.
+        card["Enums"] -= {("CounterType", 1, MONK)}
+        card["Enums"] |= {("CounterType", 1, NEW_MONK)}
         card["Localizations"] |= {(NEW_MONK,), (NEW_FLYING,), (NEW_FLYING_TITLE,)}
         card["Localizations_enUS"] -= {
             (WARD, 1, "CARDNAME has ward {o2}."),

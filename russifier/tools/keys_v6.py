@@ -23,10 +23,10 @@ import install_pilot as ip
 
 FONTS = ("Font_Title_RU", "Font_Default")
 # Columns holding a LocId itself and columns holding "ability:LocId" pairs.
-ID_COLUMNS = ("Cards.SubtypeTextId", "Abilities.TextId")
+ID_COLUMNS = ("Cards.SubtypeTextId", "Abilities.TextId", "Enums.LocId")
 PAIR_COLUMNS = ("Cards.AbilityIds", "Cards.HiddenAbilityIds")
 TITLE_COLUMNS = ("Cards.TitleId", "Cards.AltTitleId", "Cards.InterchangeableTitleId")
-ROW_IDS = {"Cards": "GrpId", "Abilities": "Id"}
+ROW_IDS = {"Cards": ("GrpId",), "Abilities": ("Id",), "Enums": ("Type", "Value")}
 TEXT_FIELDS = {"ru_text", "font"}
 LIST_FIELDS = {
     "client_updates": TEXT_FIELDS | {"key", "source_sha256"},
@@ -321,13 +321,16 @@ def _redirects(con, new_ids: dict[str, dict[int, int]]) -> list:
         for old_id in ids
     }
     updates = []
-    for table, row_id in ROW_IDS.items():
+    for table, row_ids in ROW_IDS.items():
         names = [name for name in new_ids if name.startswith(table + ".")]
         if not names:
             continue
         fields = [name.split(".")[1] for name in names]
-        selected = ", ".join(f'"{field}"' for field in (row_id, *fields))
-        for key, *values in con.execute(f'SELECT {selected} FROM "{table}" ORDER BY rowid'):
+        selected = ", ".join(f'"{field}"' for field in (*row_ids, *fields))
+        # Subtype labels share these keys and feed the type filter, so they stay.
+        where = "WHERE Type = 'CounterType'" if table == "Enums" else ""
+        for row in con.execute(f'SELECT {selected} FROM "{table}" {where} ORDER BY rowid'):
+            key, values = row[: len(row_ids)], row[len(row_ids) :]
             changed = {}
             for name, field, value in zip(names, fields, values):
                 ids = new_ids[name]
@@ -343,7 +346,7 @@ def _redirects(con, new_ids: dict[str, dict[int, int]]) -> list:
                 if new != value:
                     changed[field] = new
             if changed:
-                updates.append((table, {row_id: key}, changed))
+                updates.append((table, dict(zip(row_ids, key)), changed))
     if unused:
         column, old_id = min(unused)
         raise ip.PilotError(f"{column} has no reference to LocId {old_id}")
