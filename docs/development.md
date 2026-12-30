@@ -95,4 +95,5 @@ powershell -ExecutionPolicy Bypass -File .\packaging\build-windows.ps1 .\data\ca
 
 - `MTGA-Overlay-macOS.zip`
 - `MTGA-Overlay-Windows.zip`
+- `MTGA-Russifier-macOS.zip` — отдельная программа, [сборка и устройство](russifier/development.md)
 - `cards-ru-v7.db`

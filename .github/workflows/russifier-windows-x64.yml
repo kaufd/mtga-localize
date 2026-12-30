@@ -1,0 +1,54 @@
+# Windows x64 build of the russifier without package.db: it is added to the downloaded folder later.
+name: russifier-windows-x64
+
+on:
+  push:
+    branches: [russifier-windows-x64-build]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      TRIPLE: x86_64-pc-windows-msvc
+      CARGO_TARGET_DIR: ${{ github.workspace }}\target
+      # The same flags as in russifier-windows.ps1, so tests and packaging share the build.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # One native command per step: pwsh fails a step only on the last exit code.
+      - name: Check host
+        run: |
+          if (Get-Process -Name MTGA -ErrorAction Ignore) { throw 'MTGA is running, stop' }
+          if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { throw "x64 host required, found $env:PROCESSOR_ARCHITECTURE" }
+          if (-not (rustc -vV | Select-String -SimpleMatch "host: $env:TRIPLE")) { throw "Rust host $env:TRIPLE required" }
+
+      - name: Fetch dependencies
+        working-directory: russifier
+        run: cargo fetch --locked --target $env:TRIPLE
+
+      # Release tests share the target directory with the packaging build below.
+      - name: Test
+        working-directory: russifier
+        run: cargo test --release --offline --locked -j 2 --target $env:TRIPLE
+
+      # Builds both programs, checks their PE headers and assembles the folder without package.db.
+      - name: Build and package
+        run: ./packaging/russifier-windows.ps1 -WithoutPackage -Out 'dist\MTGA Russifier'
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: russifier-windows-x64
+          path: dist/MTGA Russifier/
+          if-no-files-found: error
+          retention-days: 3

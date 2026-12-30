@@ -1,5 +1,5 @@
 [workspace]
-members = ["engine", "replay", "catalog", "overlay", "builder"]
+members = ["engine", "replay", "catalog", "overlay", "builder", "russifier"]
 exclude = ["vendor"]
 resolver = "3"
 
