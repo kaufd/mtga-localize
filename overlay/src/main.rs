@@ -21,7 +21,7 @@ use overlay::{
     app::App,
     draft,
     mulligan::{self, Press},
-    place,
+    place, screen,
     settings::Settings,
 };
 use platform::{Native, Platform};
@@ -41,6 +41,14 @@ const INITIAL: f64 = 1.;
 const LAYOUTS: [(f32, f32); 3] = [(420., 16.), (420., 8.), (640., 8.)];
 const LINE_HEIGHT: f32 = 1.4;
 const TEXT: u32 = 0xf4efe2;
+const MUTED: u32 = 0x8a93a6;
+const FACE_SEPARATOR: &str = "— — — — —";
+
+type Started = (
+    gpui::WindowHandle<Hint>,
+    mpsc::Receiver<(Instant, Result<Event, ErrorKind>)>,
+    Native,
+);
 
 pub fn tr(lang: Lang, key: &str) -> &'static str {
     let file = match lang {
@@ -116,6 +124,19 @@ fn runs(block: &Block, style: &TextStyle) -> Vec<TextRun> {
     runs
 }
 
+fn rule_blocks(rules: &str, has: impl Fn(char) -> bool) -> Vec<Block> {
+    rules
+        .lines()
+        .map(|line| {
+            let (text, glyphs) = mana::convert(line, &has);
+            Block {
+                glyphs,
+                ..block(text, 16., TEXT)
+            }
+        })
+        .collect()
+}
+
 fn blocks(text: &Text, ui: Lang, flavor: bool, incomplete: bool) -> Vec<Block> {
     // Cost and power/toughness are not shown; the rules keep every symbol and number.
     let mut blocks = vec![block(text.name.clone(), 18., TEXT)];
@@ -126,13 +147,10 @@ fn blocks(text: &Text, ui: Lang, flavor: bool, incomplete: bool) -> Vec<Block> {
         blocks.push(block(text.type_line.clone(), 16., 0xe4be76));
     }
     if !text.rules.is_empty() {
-        let (rules, glyphs) = mana::convert(&text.rules, mana::has);
-        blocks.push(Block {
-            glyphs,
-            ..block(rules, 16., TEXT)
-        });
+        blocks.extend(rule_blocks(&text.rules, mana::has));
     }
     let mut sources = label(ui, "rules", &text.source);
+    let mut seen_sources = vec![text.source.as_str()];
     if let Some(quote) = &text.flavor {
         sources.push_str("   ");
         if flavor {
@@ -147,6 +165,21 @@ fn blocks(text: &Text, ui: Lang, flavor: bool, incomplete: bool) -> Vec<Block> {
             sources.push_str(&label(ui, "flavor", &quote.source));
         } else {
             sources.push_str(tr(ui, "flavor-skipped"));
+        }
+    }
+    for face in &text.faces {
+        blocks.push(block(FACE_SEPARATOR, 16., MUTED));
+        blocks.push(block(face.name.clone(), 18., TEXT));
+        if !face.type_line.is_empty() {
+            blocks.push(block(face.type_line.clone(), 16., 0xe4be76));
+        }
+        if !face.rules.is_empty() {
+            blocks.extend(rule_blocks(&face.rules, mana::has));
+        }
+        if !seen_sources.contains(&face.source.as_str()) {
+            seen_sources.push(face.source.as_str());
+            sources.push_str("   ");
+            sources.push_str(&label(ui, "rules", &face.source));
         }
     }
     blocks.push(block(sources, 12., TEXT));
@@ -297,15 +330,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut settings = Settings::load(&config, &menu::locale());
         let menu = Menu::new();
         let (db_error, hint) = match Catalog::open(&db) {
-            Ok(catalog) => (
-                None,
-                Some(start(
-                    cx,
-                    App::new(catalog, settings.card),
-                    settings.ui,
-                    log,
-                )),
-            ),
+            Ok(catalog) => {
+                let app = App::new(catalog, settings.card);
+                if app.metrics.is_some() {
+                    eprintln!("diag fan ready");
+                }
+                (None, Some(start(cx, app, settings.ui, log)))
+            }
             Err(e) => {
                 eprintln!("{}: {e}", db.display());
                 let status: &'static [&str] = if db.exists() {
@@ -337,8 +368,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut window_checked: Option<Instant> = None;
             let mut clicks: Option<u32> = None;
             let mut previous: Option<Sample> = None;
-            // Full-screen Arena window of a press on View Battlefield or View Browser held down now.
-            let mut press: Option<Rect> = None;
+            // Press on View Battlefield or View Browser: window while held and delayed click counts.
+            let mut press = mulligan::PressState::default();
+            // Static diagnostics for the mulligan fan, written only on transitions.
+            let mut fan_state: Option<&'static str> = None;
+            let mut fan_text = false;
+            let mut window_state: Option<&'static str> = None;
+            #[cfg(target_os = "macos")]
+            let screen_enabled = platform::screen::available();
+            #[cfg(target_os = "macos")]
+            let mut screen_worker: Option<platform::screen::ScreenWorker> = None;
+            #[cfg(target_os = "macos")]
+            let mut screen_permission = false;
+            #[cfg(target_os = "macos")]
+            let mut permission_checked: Option<Instant> = None;
+            #[cfg(target_os = "macos")]
+            let mut scan = screen::ScreenState::new();
             // Here and not in `start`: the style change resizes the window, and GPUI delivers the
             // resize only while the app is not borrowed.
             #[cfg(target_os = "windows")]
@@ -352,6 +397,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if arena_checked.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
                         arena = menu::arena_running();
                         arena_checked = Some(Instant::now());
+                    }
+                    #[cfg(target_os = "macos")]
+                    if screen_enabled
+                        && permission_checked
+                            .is_none_or(|at| at.elapsed() >= Duration::from_secs(1))
+                    {
+                        screen_permission = platform::screen::has_permission();
+                        permission_checked = Some(Instant::now());
                     }
                     let pick = menu::take();
                     match pick {
@@ -368,6 +421,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         Some(Pick::Card(lang)) => settings.card = lang,
                         Some(Pick::Ui(lang)) => settings.ui = lang,
+                        Some(Pick::EnableScreen) => {
+                            #[cfg(target_os = "macos")]
+                            platform::screen::request_permission();
+                        }
                         None => (),
                     }
                     if pick.is_some()
@@ -407,16 +464,45 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 sample.is_some_and(|s| s.arena_focused),
                                 sample.is_some_and(|s| s.option),
                             );
-                            // Windows are listed only for a press while a mulligan screen is open
-                            // or folded; any other press is a plain click at once.
+                            // Windows are listed only for a press while a mulligan screen is open,
+                            // folded or of unknown view; any other press is a plain click at once.
+                            let held = press.held();
+                            let mulligan = view.app.mulligan();
+                            let metrics = view.app.metrics.is_some();
                             let click = mulligan::press(
                                 &mut press,
-                                view.app.mulligan(),
+                                mulligan,
                                 before,
                                 sample,
                                 presses,
-                                || platform::arena_frame().filter(|&w| platform::fills_display(w)),
+                                || {
+                                    let window = platform::arena_frame();
+                                    let fits = window.is_some_and(platform::fills_display);
+                                    let state = match window {
+                                        None => Some("diag window: missing"),
+                                        Some(_) if !fits => Some("diag window: not display"),
+                                        Some(w) if held.is_some_and(|h| h != w) => {
+                                            Some("diag window: changed while held")
+                                        }
+                                        Some(_) => None,
+                                    };
+                                    if metrics && state != window_state {
+                                        window_state = state;
+                                        if let Some(state) = state {
+                                            eprintln!("{state}");
+                                        }
+                                    }
+                                    window.filter(|_| fits)
+                                },
                             );
+                            if metrics {
+                                if press.late() {
+                                    eprintln!("diag count: late");
+                                }
+                                if press.missing() {
+                                    eprintln!("diag count: missing");
+                                }
+                            }
                             // Before the log events, so a request written after the click opens a new fan.
                             if let Some(press) = click {
                                 // Only presses during a mulligan screen carry a reason.
@@ -449,8 +535,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             drafting = pack > 0;
                             // A fan that can no longer be laid out closes like a click, so the
                             // card from its last cell does not stay shown. Not after a click of this
-                            // pass: it closed the fan already and may have folded it.
-                            if fanned && fan.is_none() && click.is_none() {
+                            // pass: it closed the fan already and may have folded it, and a hover
+                            // from the log closes the fan into the folded view without a click.
+                            if fanned && fan.is_none() && click.is_none() && !view.app.folded() {
                                 view.app.click(false);
                             }
                             fanned = fan.is_some();
@@ -468,8 +555,72 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     .map(|index| cards[index]);
                                 view.app.cell(cell);
                             }
+                            #[cfg(target_os = "macos")]
+                            if screen_enabled {
+                                if screen_permission && screen_worker.is_none() {
+                                    screen_worker = Some(platform::screen::ScreenWorker::new(
+                                        view.app.take_screen_names(),
+                                    ));
+                                }
+                                let reply =
+                                    screen_worker.as_ref().and_then(|worker| worker.try_recv());
+                                let free = view.app.screen_free();
+                                let actions = scan.update(
+                                    Instant::now(),
+                                    sample,
+                                    free,
+                                    screen_permission,
+                                    || {
+                                        platform::arena_pid()
+                                            .and_then(platform::arena_window_info)
+                                            .map(|(id, frame)| screen::Window { id, frame })
+                                    },
+                                    reply,
+                                );
+                                if view.app.metrics.is_some() {
+                                    for diagnostic in actions.diagnostics {
+                                        eprintln!("diag {diagnostic}");
+                                    }
+                                }
+                                if let Some(request) = actions.request
+                                    && let Some(worker) = &screen_worker
+                                {
+                                    worker.send(request);
+                                }
+                                if let Some(seen) = actions.seen {
+                                    view.app.dispatch(Input::Seen(seen));
+                                }
+                            }
                             view.app.tick(Instant::now());
                             view.app.drain();
+                            let mulligan = view.app.mulligan();
+                            if metrics {
+                                let state = if !mulligan {
+                                    "diag fan: closed"
+                                } else if fanned {
+                                    "diag fan: open"
+                                } else if view.app.folded() {
+                                    "diag fan: folded"
+                                } else {
+                                    "diag fan: mulligan without fan"
+                                };
+                                if fan_state != Some(state) {
+                                    fan_state = Some(state);
+                                    eprintln!("{state}");
+                                }
+                                let text = fanned && view.app.text.is_some();
+                                if text != fan_text {
+                                    fan_text = text;
+                                    if text {
+                                        eprintln!("diag fan text: ready");
+                                    } else {
+                                        eprintln!("diag fan text: cleared");
+                                    }
+                                }
+                                if !mulligan {
+                                    window_state = None;
+                                }
+                            }
                             let shown = (view.app.revision(), sample.map(|s| s.visible), view.ui);
                             let redraw = shown != view.shown;
                             // New text over a shown panel replaces it in place instead of hiding.
@@ -582,10 +733,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         (None, true, Some(_)) => &["status-log-missing", "log-path"],
                         (None, true, None) => &["status-ready"],
                     };
-                    if menu_state != Some((status, settings)) {
+                    #[cfg(target_os = "macos")]
+                    let screen_missing = screen_enabled && !screen_permission;
+                    #[cfg(target_os = "windows")]
+                    let screen_missing = false;
+                    #[cfg(target_os = "macos")]
+                    let screen_preparing = screen_enabled
+                        && screen_permission
+                        && screen_worker.as_ref().is_some_and(|worker| !worker.ready());
+                    #[cfg(target_os = "windows")]
+                    let screen_preparing = false;
+                    if menu_state != Some((status, settings, screen_missing, screen_preparing)) {
                         let alert = !matches!(status, ["status-ready"] | ["status-waiting"]);
-                        menu.update(alert, status, settings);
-                        menu_state = Some((status, settings));
+                        menu.update(alert, status, settings, screen_missing, screen_preparing);
+                        menu_state = Some((status, settings, screen_missing, screen_preparing));
                     }
                     // Not over a running game: its full screen hides the menu bar.
                     if !announced && !arena {
@@ -651,16 +812,7 @@ fn locations() -> Result<(PathBuf, PathBuf), Box<dyn std::error::Error>> {
 
 // Opens the hint window, hidden by opacity on macOS and kept hidden on Windows, and starts reading
 // Player.log.
-fn start(
-    cx: &mut gpui::App,
-    app: App,
-    ui: Lang,
-    log: PathBuf,
-) -> (
-    gpui::WindowHandle<Hint>,
-    mpsc::Receiver<(Instant, Result<Event, ErrorKind>)>,
-    Native,
-) {
+fn start(cx: &mut gpui::App, app: App, ui: Lang, log: PathBuf) -> Started {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         // Accounts of the previous session let a login be matched before this session's first match.
@@ -777,6 +929,7 @@ mod tests {
                 lang: Lang::En,
                 source: "en".into(),
             }),
+            faces: Vec::new(),
         };
         let texts: Vec<_> = blocks(&text, Lang::Ru, true, false)
             .into_iter()
@@ -786,6 +939,87 @@ mod tests {
         assert!(texts.iter().all(|t| !t.contains("{1}{U}") && t != "2/3"));
         // Without the registered font the rules keep their original tokens.
         assert!(texts.contains(&"{T}: цель получает +1/+1.".to_string()));
+    }
+
+    #[test]
+    fn saga_chapters_are_separate_rule_blocks() {
+        let text = Text {
+            name: "Сага".into(),
+            cost: String::new(),
+            type_line: "Чары — Сага".into(),
+            rules: "Первая глава.\nВторая глава.\nТретья глава.".into(),
+            characteristics: String::new(),
+            lang: Lang::Ru,
+            source: "ai".into(),
+            flavor: None,
+            faces: Vec::new(),
+        };
+        let blocks = blocks(&text, Lang::Ru, true, false);
+        let rules: Vec<_> = blocks
+            .iter()
+            .filter(|b| b.size == 16. && b.color == TEXT)
+            .map(|b| b.text.as_str())
+            .collect();
+        assert_eq!(rules, ["Первая глава.", "Вторая глава.", "Третья глава."]);
+    }
+
+    #[test]
+    fn mana_glyphs_belong_to_the_second_rule_line() {
+        let blocks = rule_blocks("Первая строка.\nОплатите {2}{W} сейчас.", |_| true);
+        assert_eq!(blocks.len(), 2);
+        assert!(blocks[0].glyphs.is_empty());
+        let second = &blocks[1];
+        assert_eq!(second.glyphs.len(), 2);
+        let symbols: Vec<_> = second
+            .glyphs
+            .iter()
+            .map(|g| second.text[g.range.clone()].to_string())
+            .collect();
+        assert_eq!(symbols, ["\u{e607}", "\u{e600}"]);
+        assert_eq!(second.text, "Оплатите \u{e607}\u{e600} сейчас.");
+    }
+
+    #[test]
+    fn screen_side_is_rendered_below_main_with_one_shared_source() {
+        let main = Text {
+            name: "Emeria's Call".into(),
+            cost: String::new(),
+            type_line: "Sorcery".into(),
+            rules: "Front rules.".into(),
+            characteristics: String::new(),
+            lang: Lang::Ru,
+            source: "ai".into(),
+            flavor: None,
+            faces: Vec::new(),
+        };
+        let face = Text {
+            name: "Emeria, Shattered Skyclave".into(),
+            cost: String::new(),
+            type_line: "Land".into(),
+            rules: "Back rules.".into(),
+            characteristics: String::new(),
+            lang: Lang::Ru,
+            source: "ai".into(),
+            flavor: None,
+            faces: Vec::new(),
+        };
+        let text = Text {
+            faces: vec![face],
+            ..main
+        };
+        let blocks = blocks(&text, Lang::Ru, true, false);
+        let texts: Vec<_> = blocks.iter().map(|b| b.text.as_str()).collect();
+        let main_at = texts.iter().position(|&t| t == "Emeria's Call").unwrap();
+        let sep_at = texts.iter().position(|&t| t == FACE_SEPARATOR).unwrap();
+        let face_at = texts
+            .iter()
+            .position(|&t| t == "Emeria, Shattered Skyclave")
+            .unwrap();
+        assert!(main_at < sep_at && sep_at < face_at);
+        assert!(texts.contains(&"Front rules."));
+        assert!(texts.contains(&"Back rules."));
+        let all = texts.join("\n");
+        assert_eq!(all.matches("Правила · ИИ").count(), 1);
     }
 
     #[test]

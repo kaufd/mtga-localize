@@ -14,6 +14,7 @@ const LEFT_OPTION_KEY: u16 = 58;
 const RIGHT_OPTION_KEY: u16 = 61;
 const COMBINED_SESSION_STATE: i32 = 0;
 const LEFT_MOUSE_DOWN: u32 = 1;
+const SCROLL_WHEEL: u32 = 22;
 const LEFT_BUTTON: u32 = 0;
 
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -29,6 +30,7 @@ unsafe extern "C" {
     static kCGWindowOwnerPID: *const c_void;
     static kCGWindowAlpha: *const c_void;
     static kCGWindowBounds: *const c_void;
+    static kCGWindowNumber: *const c_void;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -56,7 +58,15 @@ const NUMBER_SINT64: isize = 4;
 const NUMBER_FLOAT64: isize = 6;
 const UTF8: u32 = 0x0800_0100;
 
+pub mod screen;
+
 pub struct Platform;
+
+impl Default for Platform {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl Platform {
     pub fn new() -> Self {
@@ -74,6 +84,9 @@ impl Platform {
             visible,
             clicks: unsafe {
                 CGEventSourceCounterForEventType(COMBINED_SESSION_STATE, LEFT_MOUSE_DOWN)
+            },
+            scrolls: unsafe {
+                CGEventSourceCounterForEventType(COMBINED_SESSION_STATE, SCROLL_WHEEL)
             },
             pressed: unsafe { CGEventSourceButtonState(COMBINED_SESSION_STATE, LEFT_BUTTON) },
         })
@@ -165,10 +178,22 @@ fn visible_area(cursor: Point) -> Option<Rect> {
 }
 
 // Whether the window covers a whole display, or all of it below the camera housing, as Arena's
-// full screen does. A titled window shifts the play area from where `area` puts it.
+// full screen does. On the measured notched MacBook the full-screen window sits one point below
+// the `safeAreaInsets` line, so that exact area is accepted too, with the other edges strict.
+fn fills(window: Rect, frame: Rect, top: f64) -> bool {
+    let below = Rect::new(frame.x, frame.y + top, frame.width, frame.height - top);
+    let lowered = Rect::new(
+        frame.x,
+        frame.y + top + 1.,
+        frame.width,
+        frame.height - top - 1.,
+    );
+    window == frame || window == below || (top > 0. && window == lowered)
+}
+
+// A titled window shifts the play area from where `area` puts it.
 pub fn fills_display(window: Rect) -> bool {
     displays().iter().any(|display| {
-        let frame = display.frame;
         // `safeAreaInsets` appeared in macOS 12; older systems have no camera housing.
         let top = if objc2::available!(macos = 12.0) {
             let insets: NSEdgeInsets = unsafe { msg_send![display.screen, safeAreaInsets] };
@@ -176,8 +201,7 @@ pub fn fills_display(window: Rect) -> bool {
         } else {
             0.
         };
-        let below = Rect::new(frame.x, frame.y + top, frame.width, frame.height - top);
-        window == frame || window == below
+        fills(window, display.frame, top)
     })
 }
 
@@ -229,13 +253,13 @@ fn number<T: Default>(dict: *const c_void, key: *const c_void, kind: isize) -> O
 
 // Frame of the largest visible opaque window of the process, in the cursor's coordinates: points
 // from the top-left corner of the main display. Needs no screen recording permission.
-pub fn arena_window(pid: i32) -> Option<Rect> {
+pub fn arena_window_info(pid: i32) -> Option<(i64, Rect)> {
     unsafe {
         let windows = CGWindowListCopyWindowInfo(ON_SCREEN_ONLY, 0);
         if windows.is_null() {
             return None;
         }
-        let mut largest: Option<Rect> = None;
+        let mut largest: Option<(i64, Rect)> = None;
         for index in 0..CFArrayGetCount(windows) {
             let window = CFArrayGetValueAtIndex(windows, index);
             let bounds = CFDictionaryGetValue(window, kCGWindowBounds);
@@ -251,14 +275,20 @@ pub fn arena_window(pid: i32) -> Option<Rect> {
                     frame.size.width,
                     frame.size.height,
                 );
-                if largest.is_none_or(|l| l.width * l.height < rect.width * rect.height) {
-                    largest = Some(rect);
+                if largest.is_none_or(|(_, l)| l.width * l.height < rect.width * rect.height)
+                    && let Some(id) = number::<i64>(window, kCGWindowNumber, NUMBER_SINT64)
+                {
+                    largest = Some((id, rect));
                 }
             }
         }
         CFRelease(windows);
         largest
     }
+}
+
+pub fn arena_window(pid: i32) -> Option<Rect> {
+    arena_window_info(pid).map(|(_, rect)| rect)
 }
 
 fn cf_string(text: &str) -> *const c_void {
@@ -392,4 +422,69 @@ pub fn display(view: &AnyObject) {
 // dispatch queue happens to drain.
 pub fn pass<R>(run: impl FnOnce() -> R) -> R {
     objc2::rc::autoreleasepool(|_| run())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FRAME: Rect = Rect {
+        x: 0.,
+        y: 0.,
+        width: 1728.,
+        height: 1117.,
+    };
+    const NOTCH: f64 = 32.;
+
+    #[test]
+    fn full_screen_matches_frame_and_area_below_notch() {
+        assert!(fills(FRAME, FRAME, NOTCH));
+        assert!(fills(FRAME, FRAME, 0.));
+        assert!(fills(Rect::new(0., 32., 1728., 1085.), FRAME, NOTCH));
+        // The measured full-screen window sits one point below the notch area.
+        assert!(fills(Rect::new(0., 33., 1728., 1084.), FRAME, NOTCH));
+    }
+
+    #[test]
+    fn lowered_area_requires_a_notch_and_stays_exact() {
+        assert!(!fills(Rect::new(0., 1., 1728., 1116.), FRAME, 0.));
+        assert!(!fills(Rect::new(0., 34., 1728., 1083.), FRAME, NOTCH));
+        assert!(!fills(Rect::new(0., 31., 1728., 1086.), FRAME, NOTCH));
+    }
+
+    #[test]
+    fn shifted_sized_and_titled_windows_are_rejected() {
+        assert!(!fills(Rect::new(1., 33., 1728., 1084.), FRAME, NOTCH));
+        assert!(!fills(Rect::new(0., 33., 1727., 1084.), FRAME, NOTCH));
+        assert!(!fills(Rect::new(0., 33., 1728., 1083.), FRAME, NOTCH));
+        // A titled window whose bottom edge meets the display's.
+        assert!(!fills(Rect::new(0., 23., 1728., 1094.), FRAME, NOTCH));
+        assert!(!fills(Rect::new(0., 23., 1728., 1094.), FRAME, 0.));
+    }
+
+    #[test]
+    fn negative_monitor_matches_and_rejects_shifted_window() {
+        let frame = Rect::new(-1920., -180., 1728., 1117.);
+        assert!(fills(frame, frame, NOTCH));
+        assert!(fills(
+            Rect::new(-1920., -180. + 32., 1728., 1085.),
+            frame,
+            NOTCH
+        ));
+        assert!(fills(
+            Rect::new(-1920., -180. + 33., 1728., 1084.),
+            frame,
+            NOTCH
+        ));
+        assert!(!fills(
+            Rect::new(-1920., -180. + 34., 1728., 1083.),
+            frame,
+            NOTCH
+        ));
+        assert!(!fills(
+            Rect::new(-1920. + 1., -180. + 33., 1728., 1084.),
+            frame,
+            NOTCH
+        ));
+    }
 }

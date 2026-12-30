@@ -20,6 +20,7 @@ const CARD_EN: isize = 1;
 const CARD_RU: isize = 2;
 const UI_EN: isize = 3;
 const UI_RU: isize = 4;
+const SCREEN: isize = 5;
 
 static PICKED: AtomicIsize = AtomicIsize::new(NONE);
 
@@ -28,6 +29,7 @@ pub enum Pick {
     Quit,
     Card(Lang),
     Ui(Lang),
+    EnableScreen,
 }
 
 pub fn take() -> Option<Pick> {
@@ -37,6 +39,7 @@ pub fn take() -> Option<Pick> {
         CARD_RU => Some(Pick::Card(Lang::Ru)),
         UI_EN => Some(Pick::Ui(Lang::En)),
         UI_RU => Some(Pick::Ui(Lang::Ru)),
+        SCREEN => Some(Pick::EnableScreen),
         _ => None,
     }
 }

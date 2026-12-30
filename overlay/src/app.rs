@@ -1,5 +1,5 @@
 use crate::metrics::{Kind, Recorder};
-use catalog::{Catalog, HandKey};
+use catalog::{Catalog, HandKey, RecognitionName};
 use engine::{
     Event, Fan, Lang, Text,
     hold::{Command, Hold, Input, Ticket},
@@ -19,6 +19,8 @@ pub struct App {
     order: HashMap<u64, i64>,
     // Arena's mulligan order keys, for the cards where it is known.
     hand_keys: HashMap<u64, HandKey>,
+    // Names and type lines read on screen outside a match, handed to the worker once.
+    screen_names: Option<Vec<RecognitionName>>,
     pub text: Option<Text>,
     // Some when MTGA_OVERLAY_METRICS=1.
     pub metrics: Option<Recorder>,
@@ -33,17 +35,30 @@ impl App {
             eprintln!("{err}");
             HashMap::new()
         });
+        let screen_names = Some(catalog.recognition_names().unwrap_or_else(|err| {
+            eprintln!("{err}");
+            Vec::new()
+        }));
         let (lookups, requests) = mpsc::channel::<Ticket>();
         let (responses, replies) = mpsc::channel();
         std::thread::spawn(move || {
             for ticket in requests {
-                let text = match catalog.lookup(&ticket.card, ticket.lang) {
+                let mut text = match catalog.lookup(&ticket.card, ticket.lang) {
                     Ok(text) => text,
                     Err(err) => {
                         eprintln!("{err}");
                         None
                     }
                 };
+                // A card recognized on screen has no known edition, so show no flavor quote.
+                if ticket.card.instance_id == 0
+                    && let Some(text) = &mut text
+                {
+                    text.flavor = None;
+                    for face in &mut text.faces {
+                        face.flavor = None;
+                    }
+                }
                 if responses.send(Input::Reply { ticket, text }).is_err() {
                     break;
                 }
@@ -56,6 +71,7 @@ impl App {
             revision: 0,
             order,
             hand_keys,
+            screen_names,
             text: None,
             metrics: Recorder::from_env(),
         }
@@ -101,6 +117,12 @@ impl App {
     pub fn pack_len(&self) -> usize {
         self.hold.pack().len()
     }
+    pub fn screen_free(&self) -> bool {
+        self.hold.screen_free()
+    }
+    pub fn take_screen_names(&mut self) -> Vec<RecognitionName> {
+        self.screen_names.take().unwrap_or_default()
+    }
     // Instances of the hand cards as Arena fans them out. A card without a key, or a pair of cards
     // the result contradicts, would make the place under the cursor a guess, so such a hand has no fan.
     pub fn fan(&self) -> Option<(Fan, Vec<u64>)> {
@@ -122,9 +144,12 @@ impl App {
             (0..hand.len()).all(|i| (i + 1..hand.len()).all(|j| !before(hand[j].1, hand[i].1)));
         consistent.then(|| (fan, hand.into_iter().map(|(id, _)| id).collect()))
     }
-    // A mulligan screen is open or folded, whether or not its hand can be laid out.
+    // A mulligan screen is open, folded or of unknown view, whether or not its hand can be laid out.
     pub fn mulligan(&self) -> bool {
         self.hold.mulligan()
+    }
+    pub fn folded(&self) -> bool {
+        self.hold.folded()
     }
     pub fn drain(&mut self) {
         while let Ok(reply) = self.replies.try_recv() {

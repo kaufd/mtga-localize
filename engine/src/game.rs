@@ -12,8 +12,12 @@ pub struct Game {
     pack: Vec<u64>,
     // Open mulligan screen; the overlay then reports the hand card under the cursor as a hover.
     fan: Option<Fan>,
-    // Mulligan screen folded by View Battlefield, with the hand it showed; View Browser unfolds it.
+    // Mulligan screen folded by View Battlefield or by a log hover, with the hand it showed; View
+    // Browser unfolds it. A plain click keeps the screen here without a known view.
     folded: Option<(Fan, Vec<CardRef>)>,
+    // Screen remembered by a plain click, with the hand it showed, while its view is unknown.
+    // While set, a log hover fills `folded`, any click leaves it, and a state diff drops both.
+    unknown: Option<(Fan, Vec<CardRef>)>,
     // Card on the stack whose cost or mode choice is open. That screen writes no hovered id, so
     // this card is shown when nothing else is, until the next game state.
     casting: Option<u64>,
@@ -32,6 +36,15 @@ pub struct Game {
 
 impl Game {
     pub fn apply(&mut self, event: Event) -> Snapshot {
+        self.apply_event(event, true)
+    }
+
+    // Hover computed from geometry, not read from the log: it never folds an open or unknown screen.
+    pub fn cell(&mut self, cell: Option<u64>) -> Snapshot {
+        self.apply_event(Event::Hover(cell), false)
+    }
+
+    fn apply_event(&mut self, event: Event, log: bool) -> Snapshot {
         match event {
             Event::Full(state, seat) => {
                 let note = self.choice.map(|_| "choice dropped: state");
@@ -53,6 +66,10 @@ impl Game {
                 // A card hovered or clicked before this state says nothing of its new actions.
                 self.last = None;
                 self.clicked = false;
+                // A doubtful click may have answered Keep or Mulligan.
+                if self.unknown.take().is_some() {
+                    self.folded = None;
+                }
                 self.update(state)
             }
             Event::Hover(id) if self.active => {
@@ -69,11 +86,23 @@ impl Game {
                     self.last = Some(id);
                 }
                 self.clicked = false;
-                self.hover = id.filter(|key| self.objects.contains_key(key))
+                self.hover = id.filter(|key| self.objects.contains_key(key));
+                if log
+                    && let Some(id) = id
+                    && self.own_hand_card(id)
+                {
+                    if let Some(fan) = self.fan.take() {
+                        self.folded = Some((fan, self.hand().unwrap_or_default()));
+                        self.unknown = None;
+                    } else if self.folded.is_none() {
+                        self.folded = self.unknown.clone();
+                    }
+                }
             }
             Event::Mulligan(fan) if self.active => {
                 self.fan = Some(fan);
                 self.folded = None;
+                self.unknown = None;
             }
             Event::Casting(id) if self.active => {
                 self.casting = Some(id).filter(|id| {
@@ -139,9 +168,24 @@ impl Game {
         Some((self.fan?, self.hand()?))
     }
 
-    // A mulligan screen is open or folded: a press may land on View Battlefield or View Browser.
+    // A mulligan screen is open, folded or of unknown view: a press may land on View Battlefield
+    // or View Browser.
     pub fn mulligan(&self) -> bool {
-        self.fan.is_some() || self.folded.is_some()
+        self.fan.is_some() || self.folded.is_some() || self.unknown.is_some()
+    }
+
+    // A mulligan screen is known to be folded.
+    pub fn folded(&self) -> bool {
+        self.folded.is_some()
+    }
+
+    fn own_hand_card(&self, id: u64) -> bool {
+        self.zones.values().any(|zone| {
+            self.own_hand(zone)
+                && zone["objectInstanceIds"]
+                    .as_array()
+                    .is_some_and(|ids| ids.iter().any(|v| v.as_u64() == Some(id)))
+        })
     }
 
     fn hand(&self) -> Option<Vec<CardRef>> {
@@ -154,10 +198,11 @@ impl Game {
         (cards.len() == 7).then_some(cards)
     }
 
-    // Left click: opens the action choice of the card under the cursor and closes the mulligan
+    // Left click: opens the action choice of the card under the cursor and updates the mulligan
     // screen. `toggle` is a confirmed press on View Battlefield or View Browser: it folds an open
-    // screen and unfolds one folded over the same hand; any other click forgets the folded screen.
-    // Returns whether a mulligan screen closed, opened or was forgotten folded: the hover then goes.
+    // screen and unfolds one folded over the same hand. Any other click keeps the screen, or an
+    // open or folded one, in the unknown view, which no click unfolds and a log hover fills as
+    // folded. Returns whether a mulligan screen changed: the hover then goes.
     pub fn click(&mut self, toggle: bool) -> bool {
         let bound = self.hover.filter(|id| self.choices.contains(id));
         // Taken, so only the first click after that hover reports it.
@@ -174,25 +219,41 @@ impl Game {
         };
         self.clicked = bound.is_none();
         self.choice = bound;
+        let open = self.fan.take();
         let folded = self.folded.take();
-        let open = self.fan();
-        if self.close_fan() {
-            self.folded = open.filter(|_| toggle);
+        let unknown = self.unknown.take();
+        if let Some(fan) = open {
+            let hand = self.hand().unwrap_or_default();
+            if toggle {
+                self.folded = Some((fan, hand));
+            } else {
+                self.unknown = Some((fan, hand));
+            }
+            self.hover = None;
             return true;
         }
-        let Some((fan, hand)) = folded else {
-            return false;
-        };
-        self.fan = (toggle && self.hand().as_ref() == Some(&hand)).then_some(fan);
-        // The hover the log reported over the folded hand belongs to another view, and if the
-        // press was View Browser unrecognised, the fan is back over it.
-        self.hover = None;
-        true
+        if let Some((fan, hand)) = folded {
+            if toggle && self.hand().as_ref() == Some(&hand) {
+                self.fan = Some(fan);
+            } else if !toggle {
+                self.unknown = Some((fan, hand));
+            }
+            // A confirmed toggle over another hand forgets the screen as before.
+            self.hover = None;
+            return true;
+        }
+        if unknown.is_some() {
+            self.unknown = unknown;
+            self.hover = None;
+            return true;
+        }
+        false
     }
 
     // Closes the mulligan screen together with the hover it reported, and forgets a folded one.
     fn close_fan(&mut self) -> bool {
         self.folded = None;
+        self.unknown = None;
         let open = self.fan.take().is_some();
         if open {
             self.hover = None;

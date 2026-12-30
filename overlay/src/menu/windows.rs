@@ -162,7 +162,14 @@ impl Menu {
     }
 
     // Rebuilt only when status or settings change.
-    pub fn update(&self, alert: bool, status: &[&str], settings: Settings) {
+    pub fn update(
+        &self,
+        alert: bool,
+        status: &[&str],
+        settings: Settings,
+        _screen_missing: bool,
+        _preparing: bool,
+    ) {
         let ui = settings.ui;
         unsafe {
             let menu = CreatePopupMenu();

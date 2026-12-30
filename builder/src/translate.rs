@@ -9,6 +9,9 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 
 type Error = Box<dyn std::error::Error>;
+type GlossaryRows = Vec<(String, String, String)>;
+type ApplyIssues = Vec<String>;
+type ApplyResult = Result<(usize, ApplyIssues), ApplyIssues>;
 
 const GLOSSARY: &str = include_str!("../resources/glossary.json");
 const RULES_INSTRUCTION: &str = "Переведи название, строку типа и правила карты на русский. \
@@ -59,7 +62,7 @@ fn rules_block(tx: &Connection, grp_id: i64) -> Result<Option<(i64, RulesBlock)>
 }
 
 /// Glossary version and (term, ru translation, context) rows from the single JSON source.
-pub fn glossary() -> Result<(String, Vec<(String, String, String)>), Error> {
+pub fn glossary() -> Result<(String, GlossaryRows), Error> {
     let value: Value = serde_json::from_str(GLOSSARY)?;
     let field = |item: &Value, key: &str| {
         item[key]
@@ -245,7 +248,7 @@ pub fn apply(
     source: &str,
     reapply: bool,
     batch: Option<&Path>,
-) -> Result<Result<(usize, Vec<String>), Vec<String>>, Error> {
+) -> Result<ApplyResult, Error> {
     let answers: Value = serde_json::from_reader(BufReader::new(File::open(answers)?))?;
     let answers = answers.as_array().ok_or("answers JSON must be an array")?;
     let mut conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_WRITE)?;

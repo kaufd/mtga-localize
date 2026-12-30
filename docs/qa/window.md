@@ -62,7 +62,7 @@ cargo run -p overlay --example probe
 Проект — [перевод карт в драфте](../specs/2026-12-28-draft-design.md), выбор аккаунта — решение 025. Запуск:
 
 ```sh
-target/release/overlay data/cards-ru-v7.db
+target/release/overlay data/cards-ru-v8.db
 ```
 
 ### Что проверено без игры

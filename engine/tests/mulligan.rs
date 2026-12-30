@@ -97,6 +97,7 @@ fn answer(hold: &mut Hold, ticket: Ticket) {
         lang: Lang::Ru,
         source: "ai".into(),
         flavor: None,
+        faces: Vec::new(),
     };
     let reply = hold.update(Input::Reply {
         ticket,
@@ -310,6 +311,123 @@ fn another_press_forgets_the_folded_screen() {
     hold.update(Input::Click(false));
     assert_eq!(hold.update(Input::Click(true)), vec![]);
     assert_eq!(hold.fan(), None);
+}
+
+#[test]
+fn log_hover_after_unrecognised_fold_shows_card_and_confirm_opens_fan() {
+    let mut hold = keeping();
+    let fan = hold.fan().unwrap().0;
+    let t = Instant::now();
+    shown(&mut hold, 11, t);
+    assert_eq!(hold.update(Input::Click(false)), vec![Command::Hide]);
+    assert_eq!(hold.fan(), None);
+    assert!(hold.mulligan());
+    let ticket = lookup(hold.event_at(Event::Hover(Some(12)), t + Duration::from_millis(12)));
+    assert_eq!(ticket.card.instance_id, 12);
+    answer(&mut hold, ticket);
+    assert_eq!(hold.update(Input::Click(true)), vec![Command::Hide]);
+    assert_eq!(hold.fan().unwrap().0, fan);
+    assert_eq!(
+        hold.event_at(Event::Hover(None), t + Duration::from_millis(24)),
+        vec![]
+    );
+}
+
+#[test]
+fn log_hover_after_second_unrecognised_press_fills_folded() {
+    let mut hold = keeping();
+    let fan = hold.fan().unwrap().0;
+    let t = Instant::now();
+    hold.update(Input::Click(true));
+    assert_eq!(hold.fan(), None);
+    let ticket = lookup(hold.event_at(Event::Hover(Some(12)), t));
+    answer(&mut hold, ticket);
+    assert_eq!(hold.update(Input::Click(false)), vec![Command::Hide]);
+    assert_eq!(hold.fan(), None);
+    assert!(hold.mulligan());
+    let ticket = lookup(hold.event_at(Event::Hover(Some(13)), t + PAUSE * 2));
+    answer(&mut hold, ticket);
+    assert_eq!(hold.update(Input::Click(true)), vec![Command::Hide]);
+    assert_eq!(hold.fan().unwrap().0, fan);
+}
+
+#[test]
+fn log_hover_closes_an_open_fan_but_cell_and_foreign_ids_do_not() {
+    let mut st = state("GameStateType_Full", &HAND);
+    st["zones"][1]["objectInstanceIds"] = json!([99]);
+    st["gameObjects"].as_array_mut().unwrap().push(json!({
+        "instanceId": 99,
+        "grpId": 900,
+        "zoneId": 35,
+        "type": "GameObjectType_Card",
+        "visibility": "Visibility_Public"
+    }));
+    let mut hold = hold(true);
+    feed(&mut hold, record(st, keep()));
+    let fan = hold.fan().unwrap().0;
+    let t = Instant::now();
+    shown(&mut hold, 11, t);
+    assert_eq!(hold.fan().unwrap().0, fan);
+    let ticket = lookup(hold.event_at(Event::Hover(Some(99)), t + Duration::from_millis(12)));
+    assert_eq!(ticket.card.instance_id, 99);
+    answer(&mut hold, ticket);
+    assert_eq!(hold.fan().unwrap().0, fan);
+    let ticket = lookup(hold.event_at(Event::Hover(Some(12)), t + Duration::from_millis(24)));
+    assert_eq!(ticket.card.instance_id, 12);
+    answer(&mut hold, ticket);
+    assert_eq!(hold.fan(), None);
+    assert!(hold.mulligan());
+    assert_eq!(hold.cell(Some(13), t + Duration::from_millis(36)), vec![]);
+}
+
+#[test]
+fn toggle_in_the_unknown_view_does_not_open_the_fan() {
+    let mut hold = keeping();
+    let t = Instant::now();
+    shown(&mut hold, 11, t);
+    assert_eq!(hold.update(Input::Click(false)), vec![Command::Hide]);
+    assert_eq!(hold.fan(), None);
+    assert_eq!(hold.update(Input::Click(true)), vec![]);
+    assert_eq!(hold.fan(), None);
+    assert!(hold.mulligan());
+}
+
+#[test]
+fn diff_clears_doubtful_clicks_but_not_confirmed_folded() {
+    let next = state("GameStateType_Diff", &HAND);
+    // Right after the doubtful click.
+    let mut hold = keeping();
+    hold.update(Input::Click(false));
+    assert!(hold.mulligan());
+    hold.event(Event::Diff(next.clone()));
+    assert!(!hold.mulligan());
+    hold.update(Input::Click(true));
+    assert_eq!(hold.fan(), None);
+    // After a log hover filled the folded view.
+    let mut hold = keeping();
+    let t = Instant::now();
+    hold.update(Input::Click(false));
+    let ticket = lookup(hold.event_at(Event::Hover(Some(12)), t));
+    answer(&mut hold, ticket);
+    assert!(hold.mulligan());
+    hold.event(Event::Diff(next.clone()));
+    assert!(!hold.mulligan());
+    hold.update(Input::Click(true));
+    assert_eq!(hold.fan(), None);
+    // Confirmed folded survives Diff, and so does folded by a hover on an open fan.
+    let mut hold = keeping();
+    hold.update(Input::Click(true));
+    hold.event(Event::Diff(next.clone()));
+    assert!(hold.mulligan());
+    hold.update(Input::Click(true));
+    assert!(hold.fan().is_some());
+    let mut hold = keeping();
+    let ticket = lookup(hold.event_at(Event::Hover(Some(12)), t));
+    answer(&mut hold, ticket);
+    hold.event(Event::Diff(next));
+    assert!(hold.mulligan());
+    hold.update(Input::Click(true));
+    assert!(hold.fan().is_some());
 }
 
 #[test]
