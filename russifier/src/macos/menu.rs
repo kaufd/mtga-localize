@@ -3,15 +3,18 @@ use crate::Result;
 use crate::menu::{Action, Menu, RESTORE_TEXT, RESTORE_TITLE, Row, notice};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy, NSMenu,
-    NSMenuItem, NSStatusBar, NSStatusItem,
+use objc2::{
+    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
 };
-use objc2_foundation::{NSObject, NSString, NSTimer};
+use objc2_app_kit::{
+    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy,
+    NSCellImagePosition, NSImage, NSMenu, NSMenuItem, NSStatusBar, NSStatusItem,
+};
+use objc2_foundation::{NSData, NSObject, NSSize, NSString, NSTimer};
 use std::cell::RefCell;
 use std::path::PathBuf;
 
+const ICON: &[u8] = include_bytes!("../../resources/menu.png");
 const VARIABLE_LENGTH: f64 = -1.0;
 const TICK_SECONDS: f64 = 1.0;
 
@@ -73,6 +76,16 @@ pub fn run(package: PathBuf) -> Result<()> {
         menu: RefCell::new(Menu::new(package, env, arena_running)),
     });
     let controller: Retained<Controller> = unsafe { msg_send![super(controller), init] };
+    if let Some(button) = controller.ivars().item.button(mtm)
+        && let Some(image) = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(ICON))
+    {
+        image.setSize(NSSize::new(18.0, 18.0));
+        // macOS recolours a template image for light, dark and highlighted menu bars.
+        image.setTemplate(true);
+        button.setImage(Some(&image));
+        button.setImagePosition(NSCellImagePosition::ImageLeft);
+        button.setToolTip(Some(&NSString::from_str("MTGA Russifier")));
+    }
     controller.render();
     let _timer = unsafe {
         NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
@@ -93,11 +106,7 @@ impl Controller {
         let mtm = self.mtm();
         let model = state.menu.borrow();
         if let Some(button) = state.item.button(mtm) {
-            let title = if model.busy() {
-                "MTGA RU…"
-            } else {
-                "MTGA RU"
-            };
+            let title = if model.busy() { "…" } else { "" };
             button.setTitle(&NSString::from_str(title));
         }
         let menu = NSMenu::new(mtm);

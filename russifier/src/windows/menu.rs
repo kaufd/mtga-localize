@@ -13,16 +13,20 @@ use windows_sys::Win32::UI::Shell::{
     NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, GetCursorPos, GetMessageW, IDI_APPLICATION, IDOK, LoadIconW,
-    MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_OKCANCEL, MB_SETFOREGROUND, MF_GRAYED,
-    MF_SEPARATOR, MF_STRING, MSG, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW,
-    SetForegroundWindow, SetTimer, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx,
-    TranslateMessage, WM_APP, WM_DESTROY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
-    WS_EX_TOOLWINDOW, WS_POPUP,
+    AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
+    DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics,
+    IDOK, LR_DEFAULTCOLOR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_OKCANCEL,
+    MB_SETFOREGROUND, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, MessageBoxW, PostMessageW,
+    PostQuitMessage, RegisterClassW, SM_CXSMICON, SetForegroundWindow, SetTimer, TPM_NONOTIFY,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, TranslateMessage, WM_APP, WM_DESTROY,
+    WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 const TITLE: &str = "MTGA Russifier";
+// White glyph of resources/menu.svg on a dark tile, visible on light and dark taskbars.
+const ICON: &[u8] = include_bytes!("../../resources/tray.png");
+// PNG resource format version for CreateIconFromResourceEx.
+const ICON_VERSION: u32 = 0x0003_0000;
 const CALLBACK: u32 = WM_APP + 1;
 const ICON_ID: u32 = 1;
 const TIMER_ID: usize = 1;
@@ -66,7 +70,16 @@ pub fn run(package: PathBuf) -> Result<()> {
         let mut data = icon_data(window);
         data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         data.uCallbackMessage = CALLBACK;
-        data.hIcon = LoadIconW(null_mut(), IDI_APPLICATION);
+        let size = GetSystemMetrics(SM_CXSMICON);
+        data.hIcon = CreateIconFromResourceEx(
+            ICON.as_ptr(),
+            ICON.len() as u32,
+            1,
+            ICON_VERSION,
+            size,
+            size,
+            LR_DEFAULTCOLOR,
+        );
         copy(&mut data.szTip, TITLE);
         if window.is_null() || Shell_NotifyIconW(NIM_ADD, &data) == 0 {
             let error = "Не удалось показать значок в области уведомлений";

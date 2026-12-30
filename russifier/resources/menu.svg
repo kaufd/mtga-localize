@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36">
+  <!-- Menu bar template image: only the alpha channel is used. Same idea as packaging/russifier-icon.svg. -->
+  <path fill-rule="evenodd" d="M9.500 2H26.500Q31 2 31 6.500V29.500Q31 34 26.500 34H9.500Q5 34 5 29.500V6.500Q5 2 9.500 2ZM25 8H17C13.100 8 10.500 10.500 10.500 14.300C10.500 17.100 12.100 19.100 14.500 20L9.700 28.500H14.900L19.200 20.600H20.500V28.500H25ZM20.500 12V16.800H17.500C15.900 16.800 15.100 15.800 15.100 14.400C15.100 13 15.900 12 17.500 12Z"/>
+</svg>

@@ -1,0 +1,31 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>MTGA Russifier</title>
+  <defs>
+    <linearGradient id="night" x2=".28" y2="1">
+      <stop stop-color="#3d5080"/>
+      <stop offset=".52" stop-color="#232f4d"/>
+      <stop offset="1" stop-color="#121826"/>
+    </linearGradient>
+    <linearGradient id="rim" x2="0" y2="1">
+      <stop stop-color="#8fa3cf"/>
+      <stop offset=".42" stop-color="#3a4a70"/>
+      <stop offset="1" stop-color="#0e1320"/>
+    </linearGradient>
+    <linearGradient id="amber" x1=".15" y1="0" x2=".6" y2="1">
+      <stop stop-color="#fbe6ae"/>
+      <stop offset=".43" stop-color="#e9bd62"/>
+      <stop offset="1" stop-color="#c98f2e"/>
+    </linearGradient>
+    <path id="tile" d="M387 100H637C737 100 787 100 840 135Q889 168 906 222C924 267 924 320 924 387V637C924 737 924 787 889 840Q856 889 802 906C757 924 704 924 637 924H387C287 924 237 924 184 889Q135 856 118 802C100 757 100 704 100 637V387C100 287 100 237 135 184Q168 135 222 118C267 100 320 100 387 100Z"/>
+    <rect id="card" x="288" y="192" width="448" height="628" rx="62"/>
+  </defs>
+  <use xlink:href="#tile" y="9" fill="#0a0e18" opacity=".28"/>
+  <use xlink:href="#tile" fill="url(#night)" stroke="url(#rim)" stroke-width="8"/>
+  <g transform="rotate(-8 512 506)">
+    <use xlink:href="#card" y="24" fill="#0d1322" opacity=".55"/>
+    <use xlink:href="#card" y="11" fill="#9a6a1c"/>
+    <use xlink:href="#card" fill="url(#amber)"/>
+    <path d="M288 284V254Q288 192 350 192H674Q736 192 736 254V284Q733 201 674 201H350Q291 201 288 284" fill="#fff3cf"/>
+    <path fill-rule="evenodd" transform="translate(369 306) scale(2.860)" d="M100 0H44C18 0 0 17 0 43C0 62 11 76 28 82L-5 140H31L60 86H69V140H100ZM69 27V60H48C37 60 32 53 32 43.500C32 34 37 27 48 27Z" fill="#1b2438"/>
+  </g>
+</svg>

@@ -42,6 +42,7 @@ cp "$root/packaging/russifier-Info.plist" "$bundle/Contents/Info.plist"
 cp "$CARGO_TARGET_DIR/release/mtga-ru" "$bundle/Contents/MacOS/mtga-ru"
 cp "$package" "$bundle/Contents/Resources/package.db"
 cp "$root/LICENSE" "$bundle/Contents/Resources/LICENSE.txt"
+cp "$root/packaging/russifier-icon.icns" "$bundle/Contents/Resources/icon.icns"
 chmod 755 "$bundle/Contents/MacOS/mtga-ru"
 chmod 644 "$bundle/Contents/Info.plist" "$bundle/Contents/Resources/"*
 plutil -lint "$bundle/Contents/Info.plist" >/dev/null
