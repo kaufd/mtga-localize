@@ -59,6 +59,7 @@ impl Platform {
             cursor: Point { x: at.x, y: at.y },
             visible: logical(monitor.work, monitor.dpi),
             clicks: self.clicks.get(),
+            scrolls: 0,
             pressed,
         })
     }

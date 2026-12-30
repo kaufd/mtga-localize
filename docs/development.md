@@ -4,10 +4,10 @@
 
 ```sh
 cargo build --release --locked -p overlay
-target/release/overlay data/cards-ru-v7.db
+target/release/overlay data/cards-ru-v8.db
 ```
 
-Готовая база `cards-ru-v7.db` лежит среди файлов [релиза](https://github.com/kaufd/mtga-localize/releases), положите её в `data/`. Собрать её самому можно из установленной Arena: [порядок](qa/ru-catalog.md#обновление-arena).
+Готовая база лежит среди файлов [релиза](https://github.com/kaufd/mtga-localize/releases), положите её в `data/`. В релизе 0.2.0 это `cards-ru-v7.db`: для сборки на Mac она тоже подходит, подставьте её имя. Собрать её самому можно из установленной Arena: [порядок](qa/ru-catalog.md#обновление-arena).
 
 ## Документы
 
@@ -25,7 +25,7 @@ target/release/overlay data/cards-ru-v7.db
 Для локальной проверки нужна [база с русским каталогом](qa/ru-catalog.md). Если оверлей уже запущен, второй экземпляр не нужен. Для запуска из корня проекта с собранным бинарником выполните
 
 ```sh
-MTGA_OVERLAY_METRICS=1 target/release/overlay data/cards-ru-v7.db
+MTGA_OVERLAY_METRICS=1 target/release/overlay data/cards-ru-v8.db
 ```
 
 1. Если подробный журнал выключен, на главном экране Arena откройте шестерёнку → Account (или View Account) → Detailed Logs (Plugin Support) и перезапустите игру ([инструкция Wizards](https://mtgarena-support.wizards.com/hc/en-us/articles/360000726823-Creating-Log-Files-on-PC-Mac-Steam)). В меню оверлея проверьте статус «Готово» и выберите русский язык карт.
@@ -33,7 +33,7 @@ MTGA_OVERLAY_METRICS=1 target/release/overlay data/cards-ru-v7.db
 3. Проверьте, что клики проходят в игру. Завершите оверлей через «Выход» в его меню, чтобы получить [итоговые замеры](qa/match.md).
 4. В драфте с ботами зажмите Option над картой пака. Должен появиться её перевод, курсор между картами и вне пака подсказку не показывает. Проверьте обе раскладки: колоду снизу и справа. Что ещё проверить — в [протоколе окна](qa/window.md#драфт-с-ботами).
 
-База v7 нужна для версии 0.2: в ней порядок карт в драфте и муллигане и переводы фишек (tokens). Прежние базы оверлей не откроет и сообщит о несовместимой схеме.
+Нужна база v7 или новее: в ней порядок карт в драфте и муллигане и переводы фишек (tokens). Прежние базы оверлей не откроет и сообщит о несовместимой схеме.
 
 Русские правила и цитаты есть у всех карт каталога. Внизу подсказки указан источник перевода. Если окно не появляется, проверьте статус в меню, доступ к `~/Library/Logs/Wizards Of The Coast/MTGA/Player.log` и фокус игры. После возврата в Arena наведите курсор заново.
 
@@ -66,24 +66,38 @@ cargo run --locked -p overlay --example demo
 Соберите приложение из корня проекта:
 
 ```sh
-CARGO_BUILD_JOBS=2 nice -n 19 bash packaging/build.sh data/cards-ru-v7.db
+CARGO_BUILD_JOBS=2 nice -n 19 bash packaging/build.sh data/cards-ru-v8.db
 ```
 
-Нужны Xcode и локально доступные зависимости Cargo, включая копию GPUI в `vendor/`. Скрипт проверяет копию базы внутри временной сборки, кладёт лицензии в `Contents/Resources`, подписывает `.app` локально ad-hoc и проверяет подпись. Если аудит прошёл, результат появится в `dist/MTGA Overlay.app`; существующее приложение скрипт не заменяет. База находится внутри приложения, поэтому аргументы при запуске не нужны.
+Нужны Xcode и локально доступные зависимости Cargo, включая копию GPUI в `vendor/`. Скрипт проверяет копию базы внутри временной сборки, кладёт лицензии в `Contents/Resources`, подписывает `.app` локально ad-hoc (или сертификатом из `SIGN_IDENTITY`, см. ниже) и проверяет подпись. Если аудит прошёл, результат появится в `dist/MTGA Overlay.app`; существующее приложение скрипт не заменяет. База находится внутри приложения, поэтому аргументы при запуске не нужны.
 
 Откройте `dist/MTGA Overlay.app` двойным щелчком в Finder. Значок «MTGA» появится в строке меню; язык карт и интерфейса выбирается в его меню. Для закрытия выберите «Выход» в меню MTGA. Что проверено, записано в [протоколе выпуска](qa/release.md).
+
+### Пробные сборки на macOS
+
+Пробную сборку с переводом коллекции держите в одном месте и с одним идентификатором, чтобы macOS сохраняла разрешение «Запись экрана» и не открывала старую копию:
+
+```sh
+OUT="$PWD/dist/test"
+SIGN_IDENTITY="MTGA Overlay Local Signing" BUNDLE_ID_SUFFIX=test CARGO_BUILD_JOBS=2 nice -n 19 \
+  bash packaging/build.sh data/cards-ru-v8.db "$OUT/MTGA Overlay Test.app"
+```
+
+`SIGN_IDENTITY` необязательна: если задана, `packaging/build.sh` подписывает `codesign --force --sign "$SIGN_IDENTITY"`, если не задана — прежней ad-hoc подписью `-`. В связке ключей владельца создан самоподписанный сертификат `MTGA Overlay Local Signing`; другие сертификаты не использовать, доверие не настраивать и связку не менять. Сертификат действует только на этом Mac и для раздачи другим не годится.
+
+`BUNDLE_ID_SUFFIX=test` даёт идентификатор `local.mtga-overlay.test`. Прежнюю пробную сборку перед новой убирайте в zip рядом: две копии с одним идентификатором macOS путает.
 
 ## Упаковка для Windows
 
 Нужны Windows x64, MSVC Build Tools, Windows SDK с `fxc.exe` (путь при необходимости задаёт `GPUI_FXC_PATH`), Rust для `x86_64-pc-windows-msvc` и заранее заполненный Cargo cache. Из корня проекта в PowerShell:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\packaging\build-windows.ps1 .\data\cards-ru-v7.db
+powershell -ExecutionPolicy Bypass -File .\packaging\build-windows.ps1 .\data\cards-ru-v8.db
 ```
 
-Скрипт принимает только точную `cards-ru-v7.db` по закреплённому SHA256 и создаёт `dist\MTGA Overlay\`. CRT связан статически, VC++ Redistributable не нужен.
+Скрипт принимает только точную `cards-ru-v8.db` по закреплённому SHA256 и создаёт `dist\MTGA Overlay\`. CRT связан статически, VC++ Redistributable не нужен.
 
-Без Windows-машины комплект собирает workflow `windows-x64` при отправке ветки `windows-x64-build`. Его артефакт без базы: скачайте его, положите рядом `cards-ru-v7.db` под именем `cards.db` и проверьте копию командой `builder audit`.
+Без Windows-машины комплект собирает workflow `windows-x64` при отправке ветки `windows-x64-build`. Его артефакт без базы: скачайте его, положите рядом `cards-ru-v8.db` под именем `cards.db` и проверьте копию командой `builder audit`.
 
 ## Задачи
 
@@ -96,4 +110,4 @@ powershell -ExecutionPolicy Bypass -File .\packaging\build-windows.ps1 .\data\ca
 - `MTGA-Overlay-macOS.zip`
 - `MTGA-Overlay-Windows.zip`
 - `MTGA-Russifier-macOS.zip` и `MTGA-Russifier-Windows.zip` — отдельная программа, [сборка и устройство](russifier/development.md)
-- `cards-ru-v7.db`
+- `cards-ru-v8.db`

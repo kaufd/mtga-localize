@@ -35,6 +35,7 @@ fn full(ids: &[u64]) -> Event {
 fn text(lang: Lang) -> Text {
     Text {
         name: "Synthetic Card".into(),
+        faces: Vec::new(),
         cost: "{2}{U}".into(),
         type_line: "Creature — Wizard".into(),
         rules: "Synthetic rules.".into(),
@@ -50,6 +51,68 @@ fn lookup_ticket(commands: Vec<Command>) -> engine::hold::Ticket {
         [Command::Lookup(ticket)] => ticket.clone(),
         other => panic!("expected one lookup, got {other:?}"),
     }
+}
+
+#[test]
+fn seen_card_shows_outside_a_match_and_clears_on_focus_or_game() {
+    let t = Instant::now();
+    let mut hold = Hold::new(Lang::Ru);
+    hold.update(Input::Focus(true));
+    hold.update(Input::Option(true));
+    assert!(hold.screen_free());
+    let seen = card(0, 100);
+    let ticket = lookup_ticket(hold.update(Input::Seen(Some(seen.clone()))));
+    assert_eq!(ticket.card, seen);
+    assert_eq!(
+        hold.update(Input::Reply {
+            ticket,
+            text: Some(text(Lang::Ru)),
+        }),
+        vec![Command::Show(text(Lang::Ru))]
+    );
+    // A game event makes the snapshot active and drops the screen card.
+    assert_eq!(hold.event_at(full(&[1]), t), vec![Command::Hide]);
+    assert!(!hold.screen_free());
+    assert!(hold.update(Input::Option(false)).is_empty());
+    hold.event_at(Event::Reset, t);
+    hold.update(Input::Option(true));
+    // Focus loss also drops it.
+    let ticket = lookup_ticket(hold.update(Input::Seen(Some(seen.clone()))));
+    assert_eq!(
+        hold.update(Input::Reply {
+            ticket,
+            text: Some(text(Lang::Ru)),
+        }),
+        vec![Command::Show(text(Lang::Ru))]
+    );
+    assert_eq!(hold.update(Input::Focus(false)), vec![Command::Hide]);
+    hold.update(Input::Focus(true));
+    assert!(hold.update(Input::Seen(Some(seen))).len() == 1);
+}
+
+#[test]
+fn screen_card_stays_hidden_when_focus_returns_to_a_match() {
+    let t = Instant::now();
+    let mut hold = Hold::new(Lang::Ru);
+    hold.update(Input::Focus(true));
+    hold.update(Input::Option(true));
+    assert!(hold.event_at(full(&[1]), t).is_empty());
+    assert!(!hold.screen_free());
+    // A match keeps running in the game even though blur clears the snapshot.
+    hold.update(Input::Focus(false));
+    hold.update(Input::Focus(true));
+    assert!(!hold.screen_free());
+    let seen = card(0, 900);
+    assert!(hold.update(Input::Seen(Some(seen))).is_empty());
+    // A match that starts in the background also keeps the screen card hidden.
+    let mut hold = Hold::new(Lang::Ru);
+    hold.update(Input::Focus(true));
+    hold.update(Input::Option(true));
+    hold.update(Input::Focus(false));
+    hold.event_at(full(&[2]), t);
+    hold.update(Input::Focus(true));
+    assert!(!hold.screen_free());
+    assert!(hold.update(Input::Seen(Some(card(0, 100)))).is_empty());
 }
 
 #[test]

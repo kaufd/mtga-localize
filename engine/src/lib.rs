@@ -28,6 +28,7 @@ pub struct Text {
     pub lang: Lang,
     pub source: String,
     pub flavor: Option<Flavor>,
+    pub faces: Vec<Text>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {

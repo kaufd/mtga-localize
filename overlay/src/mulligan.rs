@@ -52,32 +52,91 @@ pub enum Press {
     Click(Option<&'static str>),
 }
 
+// Polls to wait for the click counter of a press seen without it.
+const COUNT_WAIT: u32 = 40;
+
+// State of the left button across polls: the full-screen window of a confirmed press held down,
+// presses seen whose counter has not arrived yet, and how many polls that wait has lasted.
+#[derive(Default)]
+pub struct PressState {
+    held: Option<Rect>,
+    uncounted: u32,
+    age: u32,
+    late: bool,
+    missing: bool,
+}
+
+impl PressState {
+    pub fn held(&self) -> Option<Rect> {
+        self.held
+    }
+
+    // A press's counter arrived after its front in this poll.
+    pub fn late(&self) -> bool {
+        self.late
+    }
+
+    // A wait for a press's counter expired in this poll.
+    pub fn missing(&self) -> bool {
+        self.missing
+    }
+
+    fn expect(&mut self) {
+        if self.uncounted == 0 {
+            self.age = 0;
+        }
+        self.uncounted += 1;
+    }
+}
+
 // One poll of the left button. A press on View Battlefield or View Browser, made while a mulligan
-// screen is open or folded, toggles the fan at its release: the cursor is on the button at the poll
-// before the press, at the press while the button is still down, and at the release, with Arena
-// focused throughout, the same full-screen window and no other press. `held` keeps that window
-// between the press and the release, `window` reads the full-screen Arena window and is called
-// only while a mulligan screen is open or folded. Returns `None` for nothing to do yet.
+// screen is open, folded or of unknown view, toggles the fan at its release: the cursor is on the
+// button at the poll before the press, at the press while the button is still down, and at the
+// release, with Arena focused throughout, the same full-screen window and no other press. `state`
+// keeps the held window and the presses whose click counter is still expected. The counter only
+// cancels an expectation or reports a press the polls missed; `window` reads the full-screen Arena
+// window and is called only while a mulligan screen is open, folded or unknown. Returns `None` for
+// nothing to do yet.
 pub fn press(
-    held: &mut Option<Rect>,
+    state: &mut PressState,
     mulligan: bool,
     before: Option<Sample>,
     now: Option<Sample>,
     presses: u32,
-    window: impl Fn() -> Option<Rect>,
+    window: impl FnOnce() -> Option<Rect>,
 ) -> Option<Press> {
+    state.late = false;
+    state.missing = false;
+    if state.uncounted > 0 {
+        state.age += 1;
+        if state.age >= COUNT_WAIT {
+            state.uncounted = 0;
+            state.age = 0;
+            state.missing = true;
+        }
+    }
+    let mut rest = presses;
+    if rest > 0 && state.uncounted > 0 {
+        let absorbed = rest.min(state.uncounted);
+        state.uncounted -= absorbed;
+        rest -= absorbed;
+        state.late = true;
+        if state.uncounted == 0 {
+            state.age = 0;
+        }
+    }
     let steady = before
         .zip(now)
         .is_some_and(|(b, n)| b.arena_focused && n.arena_focused);
     let on = |s: Sample, window: Rect| on_toggle(window, s.cursor);
-    if let Some(w) = held.take() {
+    if let Some(w) = state.held.take() {
         let doubt = match now {
             None => Some("sample"),
             Some(_) if !mulligan => Some("closed"),
             Some(n) => first_doubt(&[
                 (before.is_some(), "sample"),
                 (steady, "focus"),
-                (presses == 0, "presses"),
+                (rest == 0, "presses"),
                 (on(n, w), "off"),
                 (window() == Some(w), "window"),
             ]),
@@ -85,37 +144,53 @@ pub fn press(
         return match doubt {
             Some(doubt) => Some(Press::Click(Some(doubt))),
             None if now.is_some_and(|n| n.pressed) => {
-                *held = Some(w);
+                state.held = Some(w);
                 None
             }
             None => Some(Press::Toggle),
         };
     }
-    let n = now.filter(|n| presses > 0 && n.arena_focused)?;
+    let n = now.filter(|n| n.arena_focused)?;
     if !mulligan {
-        return Some(Press::Click(None));
+        return (rest > 0).then_some(Press::Click(None));
     }
-    let w = window();
-    let doubt = first_doubt(&[
-        (presses == 1, "presses"),
-        (before.is_some(), "sample"),
-        (steady, "focus"),
-        (w.is_some(), "window"),
-        (
-            w.zip(before).is_some_and(|(w, b)| !b.pressed && on(b, w)),
-            "before",
-        ),
-        (w.is_some_and(|w| on(n, w)), "off"),
-        // Released before this poll: the release needs a measurement of its own.
-        (n.pressed, "short"),
-    ]);
-    match doubt {
-        Some(doubt) => Some(Press::Click(Some(doubt))),
-        None => {
-            *held = w;
-            None
+    let front = n.pressed && before.is_none_or(|b| !b.pressed);
+    if front {
+        if rest == 0 {
+            state.expect();
         }
+        let doubt = first_doubt(&[
+            (before.is_some(), "sample"),
+            (steady, "focus"),
+            (rest <= 1, "presses"),
+        ]);
+        if doubt.is_some() {
+            return Some(Press::Click(doubt));
+        }
+        let w = window();
+        let doubt = first_doubt(&[
+            (w.is_some(), "window"),
+            (w.zip(before).is_some_and(|(w, b)| on(b, w)), "before off"),
+            (w.is_some_and(|w| on(n, w)), "off"),
+        ]);
+        return match doubt {
+            Some(doubt) => Some(Press::Click(Some(doubt))),
+            None => {
+                state.held = w;
+                None
+            }
+        };
     }
+    if rest > 0 {
+        let both_pressed = before.is_some_and(|b| b.pressed && n.pressed);
+        let reason = if both_pressed {
+            "before pressed"
+        } else {
+            "short"
+        };
+        return Some(Press::Click(Some(reason)));
+    }
+    None
 }
 
 fn first_doubt(checks: &[(bool, &'static str)]) -> Option<&'static str> {
@@ -242,6 +317,7 @@ mod tests {
             cursor: point(1412., 74.),
             visible: WINDOW,
             clicks: 0,
+            scrolls: 0,
             pressed: false,
         }
     }
@@ -254,15 +330,22 @@ mod tests {
         }
     }
 
+    fn up(clicks: u32) -> Sample {
+        Sample {
+            clicks,
+            pressed: false,
+            ..poll()
+        }
+    }
+
     // Feeds consecutive polls; the window of each poll comes from `windows`, or `WINDOW`.
-    fn run(polls: &[Sample], windows: &[Rect]) -> Vec<Option<Press>> {
-        let mut held = None;
+    fn drive(state: &mut PressState, polls: &[Sample], windows: &[Rect]) -> Vec<Option<Press>> {
         (1..polls.len())
             .map(|i| {
                 let presses = polls[i].clicks - polls[i - 1].clicks;
                 let window = windows.get(i).copied().unwrap_or(WINDOW);
                 press(
-                    &mut held,
+                    state,
                     true,
                     Some(polls[i - 1]),
                     Some(polls[i]),
@@ -271,6 +354,10 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    fn run(polls: &[Sample], windows: &[Rect]) -> Vec<Option<Press>> {
+        drive(&mut PressState::default(), polls, windows)
     }
 
     fn click(doubt: &'static str) -> Option<Press> {
@@ -311,7 +398,7 @@ mod tests {
             [None, click("off")]
         );
         // Started off the button.
-        assert_eq!(run(&[off(poll()), down(1)], &[]), [click("before")]);
+        assert_eq!(run(&[off(poll()), down(1)], &[]), [click("before off")]);
         // Focus lost while held.
         assert_eq!(
             run(&[poll(), down(1), unfocused(down(1))], &[]),
@@ -335,18 +422,164 @@ mod tests {
 
     #[test]
     fn failed_poll_before_a_press_is_not_a_focus_doubt() {
-        let mut held = None;
-        let click = press(&mut held, true, None, Some(down(1)), 1, || Some(WINDOW));
-        assert_eq!((click, held), (Some(Press::Click(Some("sample"))), None));
+        let mut state = PressState::default();
+        let click = press(&mut state, true, None, Some(down(1)), 1, || Some(WINDOW));
+        assert_eq!(
+            (click, state.held),
+            (Some(Press::Click(Some("sample"))), None)
+        );
+    }
+
+    #[test]
+    fn unfocused_arena_gives_nothing_and_keeps_no_count() {
+        let unfocused = |s: Sample| Sample {
+            arena_focused: false,
+            ..s
+        };
+        let cases: &[&[Sample]] = &[
+            &[unfocused(poll()), unfocused(down(1))],
+            &[unfocused(poll()), unfocused(down(0)), unfocused(up(1))],
+            &[unfocused(poll()), unfocused(up(1))],
+        ];
+        for polls in cases {
+            let mut state = PressState::default();
+            for i in 1..polls.len() {
+                let presses = polls[i].clicks - polls[i - 1].clicks;
+                let step = press(
+                    &mut state,
+                    true,
+                    Some(polls[i - 1]),
+                    Some(polls[i]),
+                    presses,
+                    || panic!("window read while Arena is unfocused"),
+                );
+                assert_eq!(step, None);
+                assert_eq!(state.uncounted, 0);
+            }
+        }
     }
 
     #[test]
     fn outside_the_mulligan_a_press_is_a_click_without_reading_the_window() {
-        let mut held = None;
-        let click = press(&mut held, false, Some(poll()), Some(down(1)), 1, || {
+        let mut state = PressState::default();
+        let click = press(&mut state, false, Some(poll()), Some(down(1)), 1, || {
             panic!("window read outside the mulligan")
         });
-        assert_eq!((click, held), (Some(Press::Click(None)), None));
+        assert_eq!((click, state.held), (Some(Press::Click(None)), None));
+    }
+
+    #[test]
+    fn counter_absent_at_front_toggles_once_when_it_arrives_later() {
+        // During the hold.
+        let mut state = PressState::default();
+        assert_eq!(
+            drive(&mut state, &[poll(), down(0), down(1), up(1)], &[]),
+            [None, None, Some(Press::Toggle)]
+        );
+        // After the release.
+        let mut state = PressState::default();
+        assert_eq!(
+            drive(&mut state, &[poll(), down(0), up(0), up(1)], &[]),
+            [None, Some(Press::Toggle), None]
+        );
+        // With the front.
+        let mut state = PressState::default();
+        assert_eq!(
+            drive(&mut state, &[poll(), down(1), down(1), up(1)], &[]),
+            [None, None, Some(Press::Toggle)]
+        );
+    }
+
+    #[test]
+    fn late_count_of_a_click_already_reported_is_ignored() {
+        let off = |s: Sample| Sample {
+            cursor: point(1412., 120.),
+            ..s
+        };
+        // Doubtful front without counter, then its count arrives.
+        let mut state = PressState::default();
+        assert_eq!(
+            drive(
+                &mut state,
+                &[off(poll()), down(0), off(up(0)), off(up(1))],
+                &[]
+            ),
+            [click("before off"), None, None]
+        );
+        // Doubt during the hold, then its count arrives.
+        let mut state = PressState::default();
+        assert_eq!(
+            drive(
+                &mut state,
+                &[poll(), down(0), off(down(0)), off(up(1))],
+                &[]
+            ),
+            [None, click("off"), None]
+        );
+    }
+
+    #[test]
+    fn extra_count_after_toggle_is_a_click() {
+        assert_eq!(
+            run(&[poll(), down(1), up(1), up(2)], &[]),
+            [None, Some(Press::Toggle), click("short")]
+        );
+    }
+
+    #[test]
+    fn unseen_press_while_pressed_in_both_polls_is_before_pressed() {
+        let off = |s: Sample| Sample {
+            cursor: point(1412., 120.),
+            ..s
+        };
+        assert_eq!(
+            run(&[off(poll()), down(1), down(2)], &[]),
+            [click("before off"), click("before pressed")]
+        );
+    }
+
+    #[test]
+    fn expired_wait_does_not_absorb_a_new_press() {
+        let off = |s: Sample| Sample {
+            cursor: point(1412., 120.),
+            ..s
+        };
+        let idle = off(up(0));
+        let mut state = PressState::default();
+        let first = press(
+            &mut state,
+            true,
+            Some(off(poll())),
+            Some(down(0)),
+            0,
+            || Some(WINDOW),
+        );
+        assert_eq!(first, click("before off"));
+        for _ in 0..39 {
+            assert_eq!(
+                press(&mut state, true, Some(idle), Some(idle), 0, || Some(WINDOW)),
+                None
+            );
+            assert!(!state.missing());
+        }
+        assert_eq!(
+            press(&mut state, true, Some(idle), Some(idle), 0, || Some(WINDOW)),
+            None
+        );
+        assert!(state.missing());
+        let next = press(&mut state, true, Some(idle), Some(off(up(1))), 1, || {
+            Some(WINDOW)
+        });
+        assert_eq!(next, click("short"));
+        assert!(!state.late());
+    }
+
+    #[test]
+    fn two_plain_presses_toggle_twice() {
+        assert_eq!(
+            run(&[poll(), down(1), up(1), down(2), up(2)], &[]),
+            [None, Some(Press::Toggle), None, Some(Press::Toggle)]
+        );
     }
 
     #[test]

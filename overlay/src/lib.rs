@@ -1,5 +1,6 @@
 pub mod draft;
 pub mod mulligan;
+pub mod screen;
 pub mod window;
 pub mod windows;
 
@@ -87,6 +88,8 @@ pub struct Sample {
     // Left button presses, since login on macOS and since start on Windows; a counter keeps a press
     // shorter than the poll.
     pub clicks: u32,
+    // Scroll wheel events on macOS; Windows has no scroll counter and reports zero.
+    pub scrolls: u32,
     // The left button is held down now.
     pub pressed: bool,
 }

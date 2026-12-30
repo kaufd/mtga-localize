@@ -1,9 +1,9 @@
 # Builds a portable MTGA Overlay folder for Windows x64: overlay.exe (GUI) with cards.db next to it.
-# usage: powershell -ExecutionPolicy Bypass -File packaging\build-windows.ps1 <cards-ru-v7.db> [output-folder]
+# usage: powershell -ExecutionPolicy Bypass -File packaging\build-windows.ps1 <cards-ru-v8.db> [output-folder]
 #        packaging\build-windows.ps1 -WithoutDatabase [-Out <output-folder>]   (CI: no cards.db, added later)
 #
-# Only the exact v7 source database is accepted, by its pinned SHA256. schema_version 4 alone
-# does not identify v7. The source is copied to cards.db in the bundle and the copy is checked
+# Only the exact v8 source database is accepted, by its pinned SHA256. schema_version 4 alone
+# does not identify v8. The source is copied to cards.db in the bundle and the copy is checked
 # against the same hash. The GUI subsystem comes from the windows_subsystem attribute in
 # overlay/src/main.rs; no manual linker flags are added here.
 [CmdletBinding(DefaultParameterSetName = 'Db')]
@@ -17,7 +17,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $triple = 'x86_64-pc-windows-msvc'
-$v7Sha256 = '75bb85058acc531f355d1f6ab07dde2f3f5f46b06add7a24537325dec692a746'
+$v8Sha256 = 'b125fef86ab47a902c1156eb27bd54a23780d0f3f0a9accef74c5e977df05f9a'
 
 function Fail([string]$message) {
     [Console]::Error.WriteLine("error: $message")
@@ -48,8 +48,8 @@ if (-not $WithoutDatabase) {
     $Database = Get-FullPath $Database
     if (-not (Test-Path -LiteralPath $Database -PathType Leaf)) { Fail "database not found: $Database" }
     $sourceHash = (Get-FileHash -LiteralPath $Database -Algorithm SHA256).Hash
-    if ($sourceHash -ne $v7Sha256) {
-        Fail "database is not the expected cards-ru-v7.db (sha256 $sourceHash, expected $v7Sha256)"
+    if ($sourceHash -ne $v8Sha256) {
+        Fail "database is not the expected cards-ru-v8.db (sha256 $sourceHash, expected $v8Sha256)"
     }
 }
 if (Test-Exists $out) { Fail "output already exists, refusing to overwrite: $out" }
@@ -98,7 +98,7 @@ try {
         if ($LASTEXITCODE -ne 0) { Fail 'audit failed; folder not published' }
 
         $copyHash = (Get-FileHash -LiteralPath $copy -Algorithm SHA256).Hash
-        if ($copyHash -ne $v7Sha256) { Fail 'cards.db does not match the pinned v7 SHA256; folder not published' }
+        if ($copyHash -ne $v8Sha256) { Fail 'cards.db does not match the pinned v8 SHA256; folder not published' }
         Write-Output "cards.db sha256: $copyHash"
     }
 

@@ -57,6 +57,11 @@ cp "$root/vendor/gpui/LICENSE-APACHE" "$bundle/Contents/Resources/GPUI-LICENSE-A
 chmod 644 "$bundle/Contents/Resources/icon.icns" "$bundle/Contents/Resources/en.ftl" "$bundle/Contents/Resources/ru.ftl" \
     "$bundle/Contents/Resources/LICENSE.txt" "$bundle/Contents/Resources/Mana-LICENSE.txt" \
     "$bundle/Contents/Resources/GPUI-LICENSE-APACHE.txt"
+if [ -n "${BUNDLE_ID_SUFFIX:-}" ]; then
+    plutil -replace CFBundleIdentifier -string "local.mtga-overlay.$BUNDLE_ID_SUFFIX" "$bundle/Contents/Info.plist"
+    plutil -replace CFBundleDisplayName -string "MTGA Overlay $BUNDLE_ID_SUFFIX" "$bundle/Contents/Info.plist"
+    plutil -replace CFBundleName -string "MTGA Overlay $BUNDLE_ID_SUFFIX" "$bundle/Contents/Info.plist"
+fi
 plutil -lint "$bundle/Contents/Info.plist" >/dev/null
 
 # Audit the exact database placed into the bundle before publishing it.
@@ -65,7 +70,7 @@ if ! "$target/release/builder" audit "$bundle/Contents/Resources/cards.db"; then
     exit 1
 fi
 
-codesign --force --sign - "$bundle"
+codesign --force --sign "${SIGN_IDENTITY:--}" "$bundle"
 codesign --verify --deep --strict "$bundle"
 
 if [ -e "$out" ] || [ -L "$out" ]; then

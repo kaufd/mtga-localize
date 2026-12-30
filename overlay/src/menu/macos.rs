@@ -1,5 +1,5 @@
 // Native macOS status bar menu. Clicks are only recorded here and handled by the GPUI loop.
-use super::{CARD_EN, CARD_RU, NONE, PICKED, QUIT, STATUS, UI_EN, UI_RU};
+use super::{CARD_EN, CARD_RU, NONE, PICKED, QUIT, SCREEN, STATUS, UI_EN, UI_RU};
 use crate::tr;
 use engine::Lang;
 use objc2::rc::{Allocated, Retained};
@@ -72,7 +72,14 @@ impl Menu {
     }
 
     // Rebuilt only when status or settings change.
-    pub fn update(&self, alert: bool, status: &[&str], settings: Settings) {
+    pub fn update(
+        &self,
+        alert: bool,
+        status: &[&str],
+        settings: Settings,
+        screen_missing: bool,
+        preparing: bool,
+    ) {
         let ui = settings.ui;
         unsafe {
             let button: *mut AnyObject = msg_send![&*self.item, button];
@@ -82,6 +89,12 @@ impl Menu {
             let _: () = msg_send![&*menu, setAutoenablesItems: Bool::NO];
             for key in status {
                 self.add(&menu, tr(ui, key), STATUS, false, 0);
+            }
+            if preparing {
+                self.add(&menu, tr(ui, "screen-preparing"), STATUS, false, 0);
+            }
+            if screen_missing {
+                self.add(&menu, tr(ui, "screen-enable"), SCREEN, false, 0);
             }
             self.separator(&menu);
             self.add(&menu, tr(ui, "card-lang"), NONE, false, 0);

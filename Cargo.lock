@@ -761,6 +761,7 @@ version = "0.1.0"
 dependencies = [
  "engine",
  "rusqlite",
+ "serde_json",
 ]
 
 [[package]]
@@ -3266,7 +3267,7 @@ dependencies = [
 
 [[package]]
 name = "mtga-ru"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "objc2",
  "objc2-app-kit",
@@ -3736,8 +3737,9 @@ dependencies = [
 
 [[package]]
 name = "overlay"
-version = "0.2.0"
+version = "0.5.0"
 dependencies = [
+ "block2",
  "catalog",
  "engine",
  "gpui",

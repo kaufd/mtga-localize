@@ -143,7 +143,7 @@ impl Recorder {
         }
         series.samples.push(duration);
         series.total += 1;
-        if series.total % REPORT_EVERY == 0 {
+        if series.total.is_multiple_of(REPORT_EVERY) {
             self.print(kind as usize);
         }
     }

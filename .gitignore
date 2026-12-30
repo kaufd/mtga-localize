@@ -6,3 +6,4 @@ Player*.log
 *.db*
 *.sqlite*
 .DS_Store
+__pycache__/

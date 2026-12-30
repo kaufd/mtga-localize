@@ -88,6 +88,7 @@ fn show(hold: &mut Hold, ticket: Ticket) {
         lang: Lang::Ru,
         source: "ai".into(),
         flavor: None,
+        faces: Vec::new(),
     };
     let shown = hold.update(Input::Reply {
         ticket,

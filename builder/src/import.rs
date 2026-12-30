@@ -242,7 +242,7 @@ pub fn import(source: &Path, db: &Path, scryfall: Option<&Path>) -> Result<Repor
                 } else if printings.iter().all(|printing| {
                     Some(printing.set.as_str()) == row_set.as_deref()
                         && printing.number == row.number
-                        && printing.faces.iter().any(|face| *face == card.name)
+                        && printing.faces.contains(&card.name)
                 }) {
                     report.scryfall_matched += 1;
                 } else {

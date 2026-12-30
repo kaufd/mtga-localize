@@ -9,6 +9,8 @@ status-db-missing = Card database is missing. Reinstall the app
 status-db-damaged = Card database is damaged or incompatible. Reinstall the app
 card-lang = Card language
 ui-lang = Interface language
+screen-enable = Enable collection translation…
+screen-preparing = Preparing screen reading, about a minute
 quit = Quit
 
 # Windows variants: `tr` prefers `<key>-windows` there
