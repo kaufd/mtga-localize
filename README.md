@@ -2,8 +2,11 @@
 
 Две отдельные программы с русским переводом Magic: The Gathering Arena:
 
-- **MTGA Overlay** показывает перевод карты рядом с курсором. Файлы игры не меняет. О ней — всё до раздела «MTGA Russifier».
-- **[MTGA Russifier](#mtga-russifier)** заменяет английский текст на самих картах. Меняет два файла игры, поэтому рискованнее.
+<img src="docs/images/overlay-icon.png" width="16" height="16" align="absmiddle" alt=""> **MTGA Overlay** показывает перевод карты рядом с курсором. Файлы игры не меняет. О ней — всё до раздела «MTGA Russifier».
+
+<img src="docs/images/russifier-icon.png" width="16" height="16" align="absmiddle" alt=""> **[MTGA Russifier](#mtga-russifier)** заменяет английский текст на самих картах. Меняет два файла игры, поэтому рискованнее.
+
+## <img src="docs/images/overlay-icon.png" width="24" height="24" align="absmiddle" alt=""> MTGA Overlay
 
 Русский перевод карт поверх Magic: The Gathering Arena для macOS и Windows. Наведите курсор на карту и зажмите **Option** (на Windows — **Alt**): рядом появится её перевод. Отпустите клавишу, и он исчезнет.
 
@@ -92,9 +95,13 @@
 - **После обновления Arena** у новых карт перевода не будет до следующей версии.
 - Нашли ошибку в переводе или в работе — напишите в [Issues](https://github.com/kaufd/mtga-localize/issues), приложите название карты и скриншот.
 
-## MTGA Russifier
+## <img src="docs/images/russifier-icon.png" width="24" height="24" align="absmiddle" alt=""> MTGA Russifier
 
 Переводит прямо в игре типы и подтипы карт, правила, художественный текст, подписи счётчиков и подсказки к способностям. Названия карт остаются английскими, поэтому работают поиск по названию и импорт колод из гайдов.
+
+![Перевод карт и подсказок к способностям в коллекции](docs/images/russifier-cards.jpg)
+
+![Перевод обеих сторон двусторонней карты и подсказок](docs/images/russifier-two-faced.jpg)
 
 **Прочитайте до установки.** Программа меняет два файла Arena: базу карт и тексты подсказок. Wizards of the Coast этого не одобряла, последствия для аккаунта предсказать нельзя. Используйте на свой риск. Перед заменой программа сохраняет проверенные копии оригинала и возвращает их одной кнопкой.
 
